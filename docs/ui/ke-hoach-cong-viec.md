@@ -119,8 +119,24 @@ K3 trở đi giữ nguyên (đọc nhật ký, gửi…), chỉ khác là gọi 
 | K4.5 | Kết quả mơ hồ KHÔNG tự gửi lại; giữ nguyên bản nháp | giả «mất ACK» ⟹ bản nháp còn, không gửi đôi | 🅷 |
 | K4.6 | Kiểm chéo desktop ↔ Telegram: gõ ở app, thấy 💤 ở Telegram | log hubd có tin `session_change` của lượt đó | 🅷 + 🅲 liếc |
 
-## K5+ — chưa bóc nhỏ (bóc khi tới, mỗi khối một lượt)
-Báo cáo token (tái dùng `docs/ui/reports.js` + ECharts offline) · Tài khoản & model (tách khỏi `accounts_page.rs`) · Kết nối/wizard
+## K5 — Báo cáo token (thiết kế §9; nhánh `ui/k5-token`, 30/11)
+Đo trước khi làm (30/11, nhật ký thật): CLI ghi MỘT dòng cho mỗi khối nội dung của cùng một lượt và chép nguyên `usage` ⟹
+`6c397cb0…` có 1.901 dòng usage / 927 `message.id`; toàn máy 289 tệp, 718 MB, 63.908 dòng ⟹ 27.443 lượt. Mọi `~/.claude-accN/projects`
+là symlink về CÙNG một thư mục ⟹ tài khoản KHÔNG suy được từ nhật ký (nhóm «chưa quy thuộc», thiết kế §9).
+
+| # | Việc | Xong khi | Ai |
+|---|---|---|---|
+| ✅ K5.1 | `usage.rs`: đọc nhật ký Claude, khử trùng theo `message.id`→`requestId` (cả xuyên tệp), thiếu trường = `None` không phải 0, đếm dòng hỏng/synthetic/xung đột | `tests/usage_claude.rs` đỏ (chưa có module) → xanh 6/6; cấy «bỏ khử trùng» ⟹ 3 đỏ | 🅷 |
+| ✅ K5.2 | Subagent (`<phiên>/subagents/*.jsonl`) tính vào phiên cha, không nhân đôi | ca `quet_thu_muc_gom_ca_subagent…` | 🅷 |
+| ✅ K5.3 | Bộ đệm theo tệp (cỡ + mtime) — chỉ đọc lại tệp đổi | ca `bo_nho_chi_doc_lai…`: không đổi ⟹ 0 tệp đọc lại; tệp mất ⟹ lượt biến mất | 🅷 |
+| ✅ K5.4 | `GET /api/usage` (làm mới 60 s, lỗi GIỮ bản cũ) — khối ngày×model×phiên + nguồn/độ phủ | đối chiếu bộ đếm Python ĐỘC LẬP trên nhật ký thật: 6/6 chỉ số KHỚP (`ui-test/doi-chieu-usage.py`) | 🅷 |
+| ✅ K5.5 | Màn «Báo cáo token»: thẻ tổng · 4 biểu đồ ECharts (offline, `ui/vendor`) · bảng theo phiên STT/tìm/phân trang · CSV · tab Nguồn | `ui-test/e2e-bao-cao.mjs` Chromium+WebKit 36/36 trên máy chủ + nhật ký THẬT; cấy 2 lỗi giao diện ⟹ 4 đỏ | 🅷 |
+| K5.6 | Phiên opencode: đếm token từ kho `opencode.db` (ngữ nghĩa bộ đếm từng lượt hay tích luỹ — PHẢI đo trước) | số khớp bộ đếm độc lập trên kho thật | 🅷 |
+| K5.7 | Quy thuộc tài khoản cho phiên ĐANG/ĐÃ chạy qua huba (sổ `sessions/<pid>.json` của từng acc) — phần còn lại vẫn «chưa quy thuộc» | tỷ lệ quy thuộc được công bố, không đoán | 🅷 |
+| K5.8 | Chủ máy nhìn màn thật | 🅲 liếc | 🅲 |
+
+## K6+ — chưa bóc nhỏ (bóc khi tới, mỗi khối một lượt)
+Tài khoản & model (tách khỏi `accounts_page.rs`) · Kết nối/wizard
 Telegram (không restart, không poll đôi) · Dự án (chọn thư mục native) · Hoạt động · Cài đặt (có revision) · Đóng gói `.deb` +
 Windows + Mac (cần SDK, xem `huba/.tmp` ghi chú zigbuild) · E2E bằng UI thật trên WebView thật (Playwright không lái được WebKitGTK ⟹ phải dùng WebDriver hoặc người nhìn — chưa đo).
 

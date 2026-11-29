@@ -164,7 +164,7 @@ async function chayEngine(ten, tc) {
   const w1 = await page.locator('.app-header').evaluate((e) => e.getBoundingClientRect().width);
   ca(P('6 thu gọn menu: header giữ nguyên chiều rộng'), Math.abs(w0 - w1) < 1, `${w0} → ${w1}`);
   await page.click('#collapse');
-  await page.getByRole('navigation').getByRole('link', { name: 'Báo cáo token' }).click();
+  await page.getByRole('navigation').getByRole('link', { name: 'Hoạt động' }).click();
   await page.locator('[data-testid=coming]').waitFor({ timeout: 3000 }).catch(() => {});
   ca(P('6b màn chưa làm hiện «sắp có»'), (await page.locator('[data-testid=coming]').count()) === 1);
   await page.getByRole('navigation').getByRole('link', { name: 'Phiên', exact: true }).click();

@@ -93,6 +93,7 @@ pub mod ten_phien;
 pub mod tin_den;
 pub mod ui_send;
 pub mod uiserver;
+pub mod usage;
 pub mod verbs;
 pub mod watch;
 pub mod web;

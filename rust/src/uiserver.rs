@@ -73,6 +73,7 @@ pub struct UiState {
     ticket: String,
     ticket_used: AtomicBool,
     sessions: RwLock<SessionsCache>,
+    usage: RwLock<SessionsCache>,
     stream_fn: RwLock<Option<StreamFn>>,
     send_fn: RwLock<Option<SendFn>>,
     sends: std::sync::Mutex<SendBook>,
@@ -109,6 +110,7 @@ impl UiState {
             ticket,
             ticket_used: AtomicBool::new(false),
             sessions: RwLock::new(SessionsCache::default()),
+            usage: RwLock::new(SessionsCache::default()),
             stream_fn: RwLock::new(None),
             send_fn: RwLock::new(None),
             sends: std::sync::Mutex::new(SendBook::default()),
@@ -132,6 +134,31 @@ impl UiState {
             }
             Err(e) => c.error = Some(e),
         }
+    }
+
+    /// Ghi kết quả một lần làm mới thống kê token (K5). Cùng luật với danh sách phiên: lỗi GIỮ bản cũ.
+    pub fn put_usage(&self, r: Result<serde_json::Value, String>, now: i64) {
+        let mut c = self.usage.write().unwrap_or_else(|e| e.into_inner());
+        c.tried_at_ms = Some(now);
+        match r {
+            Ok(v) => {
+                c.data = Some(v);
+                c.ok_at_ms = Some(now);
+                c.error = None;
+            }
+            Err(e) => c.error = Some(e),
+        }
+    }
+
+    fn usage_json(&self) -> serde_json::Value {
+        let c = self.usage.read().unwrap_or_else(|e| e.into_inner());
+        serde_json::json!({
+            "loading": c.tried_at_ms.is_none(),
+            "error": c.error,
+            "ok_at_ms": c.ok_at_ms,
+            "now_ms": now_ms(),
+            "data": c.data,
+        })
     }
 
     /// Gắn nhà cung cấp nội dung phiên (mã chạy thật gắn `sessions::stream`; test gắn bản giả).
@@ -314,6 +341,13 @@ fn route(state: &UiState, req: &Req) -> Resp {
             200,
             "application/json",
             state.sessions_json().to_string().into_bytes(),
+        );
+    }
+    if path == "/api/usage" {
+        return mk(
+            200,
+            "application/json",
+            state.usage_json().to_string().into_bytes(),
         );
     }
     if let Some(rest) = path.strip_prefix("/api/sessions/") {
@@ -651,6 +685,40 @@ where
     });
 }
 
+/// Thread làm mới thống kê token (K5): như `spawn_refresher` nhưng ghi vào ô `usage`.
+pub fn spawn_usage_refresher<F>(
+    state: std::sync::Arc<UiState>,
+    every: std::time::Duration,
+    produce: F,
+) where
+    F: FnMut() -> Result<serde_json::Value, String> + Send + 'static,
+{
+    let mut produce = produce;
+    std::thread::spawn(move || loop {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut produce))
+            .unwrap_or_else(|_| Err("việc đọc thống kê token bị panic".to_string()));
+        if let Err(e) = &r {
+            crate::logging::warn("ui_usage_refresh_failed", serde_json::json!({ "err": e }));
+        }
+        state.put_usage(r, now_ms());
+        std::thread::sleep(every);
+    });
+}
+
+/// Thống kê token THẬT từ nhật ký Claude (`usage::BoNho` — chỉ đọc lại tệp đổi).
+fn produce_usage(
+    cfg: &crate::config::Config,
+    bo_nho: &mut crate::usage::BoNho,
+) -> Result<serde_json::Value, String> {
+    let root = cfg.claude_transcript_root().join("projects");
+    let scan = bo_nho
+        .quet(&root)
+        .map_err(|e| format!("không đọc được thư mục nhật ký {}: {e}", root.display()))?;
+    let goc =
+        std::fs::canonicalize(&cfg.workspace_root).unwrap_or_else(|_| cfg.workspace_root.clone());
+    Ok(crate::usage::tong_hop(&scan, &goc))
+}
+
 /// Danh sách phiên THẬT: cùng nguồn với `huba sessions --json` (snapshot + đánh dấu phiên do huba mở).
 fn produce_sessions(cfg: &crate::config::Config) -> Result<serde_json::Value, String> {
     let mut snap = crate::sessions::snapshot(cfg);
@@ -735,6 +803,13 @@ pub fn serve(cfg: crate::config::Config, ui_dir: PathBuf, open: bool) -> anyhow:
         std::sync::Arc::clone(&state),
         std::time::Duration::from_secs(10),
         move || produce_sessions(&cfg_dem),
+    );
+    let cfg_usage = cfg.clone();
+    let mut bo_nho = crate::usage::BoNho::default();
+    spawn_usage_refresher(
+        std::sync::Arc::clone(&state),
+        std::time::Duration::from_secs(60),
+        move || produce_usage(&cfg_usage, &mut bo_nho),
     );
     serve_loop(listener, state);
     Ok(())
