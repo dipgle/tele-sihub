@@ -449,6 +449,78 @@ pub fn quet_opencode(db: &Path, tai_khoan: &str, scan: &mut Scan) -> OpencodeNgu
     ng
 }
 
+/// Kết quả quy thuộc tài khoản cho lượt Claude — kèm mẫu số để màn hình nói được tỷ lệ.
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct QuyThuoc {
+    /// Số phiên Claude có lượt.
+    pub so_phien: u64,
+    /// Phiên có dấu vết ở ĐÚNG một tài khoản ⟹ đã gán.
+    pub da_gan: u64,
+    /// Phiên có dấu vết ở NHIỀU tài khoản ⟹ không đoán.
+    pub nhieu_acc: u64,
+    /// Thư mục dấu vết là symlink ⟹ bỏ (không phải bằng chứng riêng của acc).
+    pub bo_symlink: u64,
+}
+
+/// Gán tài khoản cho lượt Claude theo `session-env/<id>` · `file-history/<id>` trong thư mục cấu hình của từng acc.
+///
+/// Thư mục nhật ký chung (symlink) KHÔNG nói được tài khoản; hai thư mục này thì riêng (đo 30/11: 174/247 nhật ký thuộc
+/// đúng một acc, 0 thuộc nhiều acc). Đúng một acc ⟹ gán · nhiều acc ⟹ để trống + đếm · symlink ⟹ bỏ + đếm.
+/// Lượt đã có tài khoản (opencode) không bị đụng.
+pub fn quy_thuoc_claude(scan: &mut Scan, accs: &[(String, PathBuf)]) -> QuyThuoc {
+    let mut q = QuyThuoc::default();
+    let mut chu: HashMap<String, Vec<String>> = HashMap::new();
+    for (ten, dir) in accs {
+        for sub in ["session-env", "file-history"] {
+            let d = dir.join(sub);
+            match std::fs::symlink_metadata(&d) {
+                Ok(m) if m.file_type().is_symlink() => {
+                    q.bo_symlink += 1;
+                    continue;
+                }
+                Ok(m) if m.is_dir() => {}
+                _ => continue,
+            }
+            let Ok(rd) = std::fs::read_dir(&d) else {
+                crate::logging::warn(
+                    "usage_attribution_dir_unreadable",
+                    json!({"dir": d.display().to_string()}),
+                );
+                continue;
+            };
+            for e in rd.flatten() {
+                let id = e.file_name().to_string_lossy().to_string();
+                let v = chu.entry(id).or_default();
+                if !v.contains(ten) {
+                    v.push(ten.clone());
+                }
+            }
+        }
+    }
+    let mut phien: HashMap<String, Option<String>> = HashMap::new();
+    for r in scan.recs.iter_mut() {
+        if r.cli != "claude" || !r.tai_khoan.is_empty() {
+            continue;
+        }
+        let gan = phien.entry(r.session_id.clone()).or_insert_with(|| {
+            match chu.get(&r.session_id).map(|v| v.as_slice()) {
+                Some([mot]) => Some(mot.clone()),
+                _ => None,
+            }
+        });
+        if let Some(t) = gan {
+            r.tai_khoan = t.clone();
+        }
+    }
+    q.so_phien = phien.len() as u64;
+    q.da_gan = phien.values().filter(|v| v.is_some()).count() as u64;
+    q.nhieu_acc = phien
+        .keys()
+        .filter(|id| chu.get(*id).is_some_and(|v| v.len() > 1))
+        .count() as u64;
+    q
+}
+
 /// Dự án của một `cwd`: thành phần ĐẦU dưới gốc workspace (đường đã giải symlink). Ngoài gốc ⟹ rỗng.
 pub fn du_an_cua(cwd: &str, goc: &Path) -> String {
     Path::new(cwd)
@@ -461,7 +533,7 @@ pub fn du_an_cua(cwd: &str, goc: &Path) -> String {
 
 /// Gom về «khối» (ngày giờ máy × model × phiên) để giao diện tự lọc/cộng mà không phải tải
 /// từng lượt. Tổng chỉ cộng bản ghi ĐỦ; `n - n_du` là phần thiếu, công bố riêng.
-pub fn tong_hop(scan: &Scan, goc: &Path, oc: &[OpencodeNguon]) -> Value {
+pub fn tong_hop(scan: &Scan, goc: &Path, oc: &[OpencodeNguon], qt: Option<&QuyThuoc>) -> Value {
     use chrono::{DateTime, Local};
     #[derive(Default)]
     struct K {
@@ -535,6 +607,7 @@ pub fn tong_hop(scan: &Scan, goc: &Path, oc: &[OpencodeNguon]) -> Value {
         "nguon": {
             "loai": "claude-jsonl + opencode.db",
             "opencode": oc,
+            "quy_thuoc_claude": qt,
             "so_tep": scan.so_tep,
             "tep_loi": scan.tep_loi,
             "dong_co_usage": scan.dong_co_usage,
@@ -549,7 +622,7 @@ pub fn tong_hop(scan: &Scan, goc: &Path, oc: &[OpencodeNguon]) -> Value {
             "ts_dau": ts_dau,
             "ts_cuoi": ts_cuoi,
             "mui_gio": Local::now().format("%:z").to_string(),
-            "tai_khoan": "Claude: chưa quy thuộc — mọi tài khoản chung một thư mục nhật ký; opencode: theo kho của từng tài khoản",
+            "tai_khoan": "Claude: theo session-env/file-history của từng tài khoản (phiên không có dấu vết hoặc có ở nhiều acc ⟹ chưa quy thuộc); opencode: theo kho của từng tài khoản",
         },
         "khoi": khoi.into_iter().map(|((ngay, model, phien, cli, tai_khoan), k)| json!({
             "ngay": ngay, "model": model, "phien": phien, "cli": cli, "tai_khoan": tai_khoan,

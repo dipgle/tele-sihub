@@ -254,6 +254,9 @@
       row('Lượt không có mã', fmt(n.dong_khong_id)) + row('Lượt không đọc được ngày', fmt(n.khong_ngay)) +
       row('Khoảng dữ liệu', `${esc(n.ts_dau ? new Date(n.ts_dau).toLocaleString('vi-VN') : '—')} → ${esc(n.ts_cuoi ? new Date(n.ts_cuoi).toLocaleString('vi-VN') : '—')}`) +
       row('Múi giờ chia ngày', esc(n.mui_gio)) + row('Tài khoản', esc(n.tai_khoan)) +
+      (n.quy_thuoc_claude ? row('Quy thuộc tài khoản (Claude)', `${fmt(n.quy_thuoc_claude.da_gan)}/${fmt(n.quy_thuoc_claude.so_phien)} phiên gán được` +
+        ` <small>(theo session-env/file-history riêng của từng acc · ${fmt(n.quy_thuoc_claude.nhieu_acc)} phiên có dấu vết ở nhiều acc ⟹ không đoán` +
+        `${n.quy_thuoc_claude.bo_symlink ? ` · bỏ ${fmt(n.quy_thuoc_claude.bo_symlink)} thư mục là symlink` : ''})</small>`) : '') +
       oc + row('Đọc lúc', R.resp && R.resp.ok_at_ms ? esc(new Date(R.resp.ok_at_ms).toLocaleTimeString('vi-VN')) : '—') + '</dl>' +
       '<p class="chart-foot">opencode: đếm theo từng lượt trong kho; «reasoning» khai riêng, chưa biết có nằm trong output nên không cộng vào tổng.</p>';
   }

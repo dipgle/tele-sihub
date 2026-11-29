@@ -193,6 +193,8 @@ async function chayEngine(ten, tc) {
   const fmtVi = (n) => new Intl.NumberFormat('vi-VN').format(n);
   ca(P('R8 Nguồn: số dòng trùng đã bỏ + số lượt khớp API, nói rõ tài khoản chưa quy thuộc'),
     ng.includes(fmtVi(api.nguon.dong_trung)) && ng.includes(fmtVi(api.nguon.so_luot)) && ng.includes('chưa quy thuộc'), ng.slice(0, 120));
+  const qt = api.nguon.quy_thuoc_claude;
+  ca(P('R8c Nguồn: tỷ lệ quy thuộc tài khoản Claude «gán/tổng» khớp API'), !!qt && ng.includes(`${fmtVi(qt.da_gan)}/${fmtVi(qt.so_phien)} phiên gán được`), qt ? `${qt.da_gan}/${qt.so_phien}` : 'thiếu');
   ca(P('R8b Nguồn: mỗi kho opencode một dòng, nêu chênh lượt/bộ đếm phiên'), (api.nguon.opencode || []).length > 0 &&
     api.nguon.opencode.every((o) => ng.includes('opencode · ' + o.tai_khoan) && ng.includes(fmtVi(o.input_phien))), (api.nguon.opencode || []).map((o) => o.tai_khoan).join(','));
   await page.screenshot({ path: `${SHOTS}/${ten}-k5-nguon.png`, fullPage: true });

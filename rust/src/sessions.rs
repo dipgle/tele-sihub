@@ -5158,6 +5158,11 @@ pub fn book_updated_at(row: &Value) -> Option<String> {
 /// tên tài khoản mặc định (đang khoá). Lách tạm trước bản vá:
 /// `env -u CLAUDE_CONFIG_DIR ./huba …`.
 /// Bài kiểm: `tests/sach_mac_dinh_khong_theo_bien_phien.rs`.
+/// Thư mục cấu hình của một tài khoản Claude (công khai cho bộ quy thuộc token — cùng luật với `account_book_dir`).
+pub fn account_config_dir(account: &ClaudeAccountCfg) -> PathBuf {
+    account_book_dir(account)
+}
+
 fn account_book_dir(account: &ClaudeAccountCfg) -> PathBuf {
     if let Some(d) = account.config_dir.as_deref().filter(|d| !d.is_empty()) {
         return crate::config::expand_home(Path::new(d));

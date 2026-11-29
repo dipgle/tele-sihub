@@ -139,7 +139,7 @@ là symlink về CÙNG một thư mục ⟹ tài khoản KHÔNG suy được t�
 KHÔNG bằng tổng các lượt còn trong kho (acc9 `ses_e20c76…`: phiên 1.264.389 vs tổng lượt 835.841 input) ⟹ lấy theo LƯỢT, công bố phần
 chênh với bộ đếm phiên là «không quy về lượt». ③ `reasoning` có ở 3.402 + 2.035 lượt, CHƯA biết có nằm trong `output` không ⟹ hiện
 riêng, KHÔNG cộng vào tổng cho tới khi đo được.
-| K5.7 | Quy thuộc tài khoản cho phiên ĐANG/ĐÃ chạy qua huba (sổ `sessions/<pid>.json` của từng acc) — phần còn lại vẫn «chưa quy thuộc» | tỷ lệ quy thuộc được công bố, không đoán | 🅷 |
+| ✅ K5.7 | Quy thuộc tài khoản cho lượt Claude theo `session-env/<id>` · `file-history/<id>` RIÊNG của từng acc (nhật ký chung qua symlink không nói được): đúng một acc ⟹ gán · nhiều acc ⟹ không đoán · thư mục symlink ⟹ bỏ + đếm | `tests/usage_quy_thuoc` 2/2 (RED trước; cấy «nhận symlink» ⟹ đỏ) · thật 30/11: 101/104 phiên gán được, 0 nhiều acc, còn 57 lượt (3,8 triệu token) chưa quy thuộc · e2e 46/46 | 🅷 |
 | K5.8 | Chủ máy nhìn màn thật | 🅲 liếc | 🅲 |
 
 ## K6+ — chưa bóc nhỏ (bóc khi tới, mỗi khối một lượt)

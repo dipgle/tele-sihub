@@ -722,9 +722,16 @@ fn produce_usage(
             oc.push(crate::usage::quet_opencode(&db, &acc.name, &mut scan));
         }
     }
+    let accs: Vec<(String, std::path::PathBuf)> = cfg
+        .claude_accounts
+        .iter()
+        .filter(|a| !a.is_opencode())
+        .map(|a| (a.name.clone(), crate::sessions::account_config_dir(a)))
+        .collect();
+    let qt = crate::usage::quy_thuoc_claude(&mut scan, &accs);
     let goc =
         std::fs::canonicalize(&cfg.workspace_root).unwrap_or_else(|_| cfg.workspace_root.clone());
-    Ok(crate::usage::tong_hop(&scan, &goc, &oc))
+    Ok(crate::usage::tong_hop(&scan, &goc, &oc, Some(&qt)))
 }
 
 /// Danh sách phiên THẬT: cùng nguồn với `huba sessions --json` (snapshot + đánh dấu phiên do huba mở).

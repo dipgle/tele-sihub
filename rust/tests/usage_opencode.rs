@@ -102,7 +102,7 @@ fn opencode_tinh_theo_luot_input_khong_gom_cache_reasoning_khong_cong() {
     assert_eq!((ng.input_luot, ng.input_phien), (200, 9999));
     assert_eq!((ng.output_luot, ng.output_phien), (40, 888));
 
-    let v = tong_hop(&scan, std::path::Path::new("/goc"), &[ng]);
+    let v = tong_hop(&scan, std::path::Path::new("/goc"), &[ng], None);
     let khoi = v["khoi"].as_array().expect("khoi");
     assert!(khoi
         .iter()
