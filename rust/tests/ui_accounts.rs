@@ -91,3 +91,28 @@ fn doi_chung_bo_do_bat_duoc_chuoi_ro() {
     let ro = serde_json::json!({"accounts": [{"extra_env": {"K": BI_MAT}}]}).to_string();
     assert!(co_ro_bi_mat(&ro, &[BI_MAT]));
 }
+
+/// 🔴 Đo 30/11: `huba ui` chụp cấu hình MỘT lần lúc khởi động ⟹ khoá/thêm tài khoản bằng `huba accounts` (hay Telegram)
+/// không bao giờ hiện trên màn cho tới khi chạy lại `huba ui`. hubd nạp lại theo mtime; màn phải đọc lại mỗi lượt.
+#[test]
+fn moi_luot_lam_moi_doc_lai_cau_hinh() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut cfg = common::cfg_for_tests();
+    cfg.claude_accounts = vec![ClaudeAccountCfg {
+        name: "accA".into(),
+        config_dir: Some(tmp.path().join("cfg-accA").display().to_string()),
+        ..Default::default()
+    }];
+    cfg.config_file = tmp.path().join("huba.config.json");
+    cfg.hub_home = tmp.path().to_path_buf();
+    huba::config::save(&cfg).expect("ghi cấu hình");
+    let v1 = huba::uiserver::produce_accounts(&cfg).expect("lượt 1");
+    assert_eq!(v1["accounts"][0]["locked"], false);
+    // Một cửa KHÁC (trang `huba accounts`, Telegram) khoá tài khoản ⟹ tệp đổi; `cfg` trong tay máy chủ thì KHÔNG đổi.
+    huba::accounts::set_locked(&cfg, "accA", true, "test").expect("khoá");
+    let v2 = huba::uiserver::produce_accounts(&cfg).expect("lượt 2");
+    assert_eq!(
+        v2["accounts"][0]["locked"], true,
+        "màn vẫn hiện cấu hình lúc khởi động — không đọc lại tệp"
+    );
+}

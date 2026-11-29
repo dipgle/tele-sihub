@@ -739,11 +739,30 @@ pub fn spawn_usage_refresher<F>(
     });
 }
 
+/// Cấu hình HIỆN TẠI trên đĩa. 🔴 Đo 30/11: `huba ui` từng chụp cấu hình MỘT lần lúc khởi động ⟹ khoá/thêm tài khoản bằng
+/// `huba accounts` hay Telegram không hiện trên màn tới khi chạy lại `huba ui` (hubd thì nạp lại theo mtime). Mỗi lượt làm
+/// mới đọc lại; tệp hỏng giữa chừng ⟹ lỗi (bản đệm GIỮ số cũ và nói lỗi), không lẳng lặng dùng bản chụp.
+fn cfg_hien_tai(base: &crate::config::Config) -> Result<crate::config::Config, String> {
+    crate::config::load(Some(&base.config_file)).map_err(|e| {
+        format!(
+            "không đọc lại được cấu hình {}: {e}",
+            base.config_file.display()
+        )
+    })
+}
+
+/// Dữ liệu màn «Tài khoản & model» (K6) trên cấu hình đọc lại từ đĩa.
+pub fn produce_accounts(base: &crate::config::Config) -> Result<serde_json::Value, String> {
+    let cfg = cfg_hien_tai(base)?;
+    Ok(crate::ui_accounts::accounts_json(&cfg))
+}
+
 /// Thống kê token THẬT từ nhật ký Claude (`usage::BoNho` — chỉ đọc lại tệp đổi).
 fn produce_usage(
-    cfg: &crate::config::Config,
+    base: &crate::config::Config,
     bo_nho: &mut crate::usage::BoNho,
 ) -> Result<serde_json::Value, String> {
+    let cfg = &cfg_hien_tai(base)?;
     let root = cfg.claude_transcript_root().join("projects");
     let mut scan = bo_nho
         .quet(&root)
@@ -769,7 +788,8 @@ fn produce_usage(
 }
 
 /// Danh sách phiên THẬT: cùng nguồn với `huba sessions --json` (snapshot + đánh dấu phiên do huba mở).
-fn produce_sessions(cfg: &crate::config::Config) -> Result<serde_json::Value, String> {
+fn produce_sessions(base: &crate::config::Config) -> Result<serde_json::Value, String> {
+    let cfg = &cfg_hien_tai(base)?;
     let mut snap = crate::sessions::snapshot(cfg);
     let db =
         crate::db::Db::open(&cfg.db).map_err(|e| format!("không mở được cơ sở dữ liệu: {e}"))?;
@@ -856,8 +876,8 @@ pub fn serve(cfg: crate::config::Config, ui_dir: PathBuf, open: bool) -> anyhow:
     let cfg_acc = cfg.clone();
     let st_acc = std::sync::Arc::clone(&state);
     std::thread::spawn(move || loop {
-        let r = std::panic::catch_unwind(|| crate::ui_accounts::accounts_json(&cfg_acc))
-            .map_err(|_| "việc đọc danh sách tài khoản bị panic".to_string());
+        let r = std::panic::catch_unwind(|| produce_accounts(&cfg_acc))
+            .unwrap_or_else(|_| Err("việc đọc danh sách tài khoản bị panic".to_string()));
         if let Err(e) = &r {
             crate::logging::warn(
                 "ui_accounts_refresh_failed",
