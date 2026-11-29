@@ -31,6 +31,8 @@ fn mot_acc_thi_gan_nhieu_acc_thi_khong_doan_symlink_thi_bo() {
     }
     // accC: `session-env` là SYMLINK sang của accA ⟹ không được tính là bằng chứng của accC.
     std::fs::create_dir_all(&c).expect("mkdir");
+    // Windows: tạo symlink cần quyền riêng ⟹ phần symlink chỉ đo trên Unix (Linux + Mac — hai máy đang chạy huba).
+    #[cfg(unix)]
     std::os::unix::fs::symlink(a.join("session-env"), c.join("session-env")).expect("symlink");
 
     let mut s = String::new();
@@ -69,7 +71,8 @@ fn mot_acc_thi_gan_nhieu_acc_thi_khong_doan_symlink_thi_bo() {
     assert_eq!(tk("S4"), vec![""], "không có dấu vết ⟹ chưa quy thuộc");
     assert_eq!((q.so_phien, q.da_gan, q.nhieu_acc), (4, 2, 1), "{q:?}");
     assert_eq!(
-        q.bo_symlink, 1,
+        q.bo_symlink,
+        u64::from(cfg!(unix)),
         "symlink phải được ĐẾM là đã bỏ, không im lặng"
     );
 }
