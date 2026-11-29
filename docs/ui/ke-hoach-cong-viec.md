@@ -131,7 +131,14 @@ là symlink về CÙNG một thư mục ⟹ tài khoản KHÔNG suy được t�
 | ✅ K5.3 | Bộ đệm theo tệp (cỡ + mtime) — chỉ đọc lại tệp đổi | ca `bo_nho_chi_doc_lai…`: không đổi ⟹ 0 tệp đọc lại; tệp mất ⟹ lượt biến mất | 🅷 |
 | ✅ K5.4 | `GET /api/usage` (làm mới 60 s, lỗi GIỮ bản cũ) — khối ngày×model×phiên + nguồn/độ phủ | đối chiếu bộ đếm Python ĐỘC LẬP trên nhật ký thật: 6/6 chỉ số KHỚP (`ui-test/doi-chieu-usage.py`) | 🅷 |
 | ✅ K5.5 | Màn «Báo cáo token»: thẻ tổng · 4 biểu đồ ECharts (offline, `ui/vendor`) · bảng theo phiên STT/tìm/phân trang · CSV · tab Nguồn | `ui-test/e2e-bao-cao.mjs` Chromium+WebKit 36/36 trên máy chủ + nhật ký THẬT; cấy 2 lỗi giao diện ⟹ 4 đỏ | 🅷 |
-| K5.6 | Phiên opencode: đếm token từ kho `opencode.db` (ngữ nghĩa bộ đếm từng lượt hay tích luỹ — PHẢI đo trước) | số khớp bộ đếm độc lập trên kho thật | 🅷 |
+| K5.6 | Phiên opencode: đếm token từ kho `opencode.db` | số khớp bộ đếm độc lập trên kho thật | 🅷 |
+
+**Đo trước cho K5.6 (30/11, chỉ đọc kho acc8/acc9):** mỗi lượt có `session_message.type='assistant'` với `data.tokens = {input, output, reasoning, cache:{read,write}}`
+(acc8 4.820 lượt `opencode-go` · acc9 2.824 lượt `openai`). ① `input` KHÔNG gồm cache: `cache.read > input` ở 4.743/4.820 và 2.768/2.824 lượt
+⟹ input tổng = input + cache.read + cache.write (cùng ngữ nghĩa Claude). ② Bộ đếm của PHIÊN (`session_v2.tokens_*`) là TÍCH LUỸ và
+KHÔNG bằng tổng các lượt còn trong kho (acc9 `ses_e20c76…`: phiên 1.264.389 vs tổng lượt 835.841 input) ⟹ lấy theo LƯỢT, công bố phần
+chênh với bộ đếm phiên là «không quy về lượt». ③ `reasoning` có ở 3.402 + 2.035 lượt, CHƯA biết có nằm trong `output` không ⟹ hiện
+riêng, KHÔNG cộng vào tổng cho tới khi đo được.
 | K5.7 | Quy thuộc tài khoản cho phiên ĐANG/ĐÃ chạy qua huba (sổ `sessions/<pid>.json` của từng acc) — phần còn lại vẫn «chưa quy thuộc» | tỷ lệ quy thuộc được công bố, không đoán | 🅷 |
 | K5.8 | Chủ máy nhìn màn thật | 🅲 liếc | 🅲 |
 
