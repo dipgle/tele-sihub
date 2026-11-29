@@ -142,8 +142,19 @@ riêng, KHÔNG cộng vào tổng cho tới khi đo được.
 | ✅ K5.7 | Quy thuộc tài khoản cho lượt Claude theo `session-env/<id>` · `file-history/<id>` RIÊNG của từng acc (nhật ký chung qua symlink không nói được): đúng một acc ⟹ gán · nhiều acc ⟹ không đoán · thư mục symlink ⟹ bỏ + đếm | `tests/usage_quy_thuoc` 2/2 (RED trước; cấy «nhận symlink» ⟹ đỏ) · thật 30/11: 101/104 phiên gán được, 0 nhiều acc, còn 57 lượt (3,8 triệu token) chưa quy thuộc · e2e 46/46 | 🅷 |
 | K5.8 | Chủ máy nhìn màn thật | 🅲 liếc | 🅲 |
 
-## K6+ — chưa bóc nhỏ (bóc khi tới, mỗi khối một lượt)
-Tài khoản & model (tách khỏi `accounts_page.rs`) · Kết nối/wizard
+## K6 — Tài khoản & model (dựng trên `huba accounts` đã có: thêm · sửa · khoá · đăng nhập · đồng bộ settings — `accounts_page.rs`)
+Thứ tự: ĐỌC trước, GHI sau; ghi dùng lại đúng hàm của `accounts_page` (không chép luật). Bí mật không bao giờ ra JSON (luật 4).
+
+| # | Việc | Xong khi | Ai |
+|---|---|---|---|
+| ✅ K6.1 | `GET /api/accounts` (làm mới 15 s, lỗi giữ bản cũ): tên · CLI · thư mục · lệnh mở · khoá · model · effort · chẩn đoán (đạt/tổng + mục hỏng) · hạn mức · TÊN biến env; `extra_args` chỉ đếm, `opencode_config` chỉ có/không | `tests/ui_accounts` 2/2 (RED trước; cấy rò `extra_env` ⟹ đỏ) · cấu hình THẬT: 10 tài khoản, 7 giá trị bí mật thật, 0 rò (`ui-test/kiem-accounts-that.py`) | 🅷 |
+| K6.2 | Màn «Tài khoản & model»: bảng STT/tìm, trạng thái chẩn đoán, hạn mức đọc kèm TUỔI (số cũ ⟹ ghi «cũ», không thì là số chết), số phiên đang chạy, token 7 ngày (từ K5) | e2e trên dữ liệu thật: số tài khoản = cấu hình, % = `quota` đọc độc lập | 🅷 |
+| K6.3 | Khoá / mở khoá từ giao diện (POST, Origin + cookie, gọi đúng hàm `accounts_page`) | e2e: khoá ⟹ `huba.config.json` đổi đúng một trường, mở lại ⟹ y như cũ (so byte) | 🅷 |
+| K6.4 | Sửa model / effort | như K6.3 | 🅷 |
+| K6.5 | Thêm tài khoản + đăng nhập: nút mở trang `huba accounts` (đã có, cần cửa sổ Terminal) — không chép lại luồng | bấm ⟹ trang mở | 🅷 + 🅲 |
+
+## K7+ — chưa bóc nhỏ (bóc khi tới, mỗi khối một lượt)
+Kết nối/wizard
 Telegram (không restart, không poll đôi) · Dự án (chọn thư mục native) · Hoạt động · Cài đặt (có revision) · Đóng gói `.deb` +
 Windows + Mac (cần SDK, xem `huba/.tmp` ghi chú zigbuild) · E2E bằng UI thật trên WebView thật (Playwright không lái được WebKitGTK ⟹ phải dùng WebDriver hoặc người nhìn — chưa đo).
 

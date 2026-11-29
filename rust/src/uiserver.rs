@@ -74,6 +74,7 @@ pub struct UiState {
     ticket_used: AtomicBool,
     sessions: RwLock<SessionsCache>,
     usage: RwLock<SessionsCache>,
+    accounts: RwLock<SessionsCache>,
     stream_fn: RwLock<Option<StreamFn>>,
     send_fn: RwLock<Option<SendFn>>,
     sends: std::sync::Mutex<SendBook>,
@@ -111,6 +112,7 @@ impl UiState {
             ticket_used: AtomicBool::new(false),
             sessions: RwLock::new(SessionsCache::default()),
             usage: RwLock::new(SessionsCache::default()),
+            accounts: RwLock::new(SessionsCache::default()),
             stream_fn: RwLock::new(None),
             send_fn: RwLock::new(None),
             sends: std::sync::Mutex::new(SendBook::default()),
@@ -148,6 +150,31 @@ impl UiState {
             }
             Err(e) => c.error = Some(e),
         }
+    }
+
+    /// Ghi kết quả một lần làm mới danh sách tài khoản (K6). Lỗi GIỮ bản cũ.
+    pub fn put_accounts(&self, r: Result<serde_json::Value, String>, now: i64) {
+        let mut c = self.accounts.write().unwrap_or_else(|e| e.into_inner());
+        c.tried_at_ms = Some(now);
+        match r {
+            Ok(v) => {
+                c.data = Some(v);
+                c.ok_at_ms = Some(now);
+                c.error = None;
+            }
+            Err(e) => c.error = Some(e),
+        }
+    }
+
+    fn accounts_json(&self) -> serde_json::Value {
+        let c = self.accounts.read().unwrap_or_else(|e| e.into_inner());
+        serde_json::json!({
+            "loading": c.tried_at_ms.is_none(),
+            "error": c.error,
+            "ok_at_ms": c.ok_at_ms,
+            "now_ms": now_ms(),
+            "data": c.data,
+        })
     }
 
     fn usage_json(&self) -> serde_json::Value {
@@ -341,6 +368,13 @@ fn route(state: &UiState, req: &Req) -> Resp {
             200,
             "application/json",
             state.sessions_json().to_string().into_bytes(),
+        );
+    }
+    if path == "/api/accounts" {
+        return mk(
+            200,
+            "application/json",
+            state.accounts_json().to_string().into_bytes(),
         );
     }
     if path == "/api/usage" {
@@ -819,6 +853,20 @@ pub fn serve(cfg: crate::config::Config, ui_dir: PathBuf, open: bool) -> anyhow:
         std::time::Duration::from_secs(10),
         move || produce_sessions(&cfg_dem),
     );
+    let cfg_acc = cfg.clone();
+    let st_acc = std::sync::Arc::clone(&state);
+    std::thread::spawn(move || loop {
+        let r = std::panic::catch_unwind(|| crate::ui_accounts::accounts_json(&cfg_acc))
+            .map_err(|_| "việc đọc danh sách tài khoản bị panic".to_string());
+        if let Err(e) = &r {
+            crate::logging::warn(
+                "ui_accounts_refresh_failed",
+                serde_json::json!({ "err": e }),
+            );
+        }
+        st_acc.put_accounts(r, now_ms());
+        std::thread::sleep(std::time::Duration::from_secs(15));
+    });
     let cfg_usage = cfg.clone();
     let mut bo_nho = crate::usage::BoNho::default();
     spawn_usage_refresher(
