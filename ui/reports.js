@@ -22,9 +22,10 @@
   };
   const pct = (a, b) => (b > 0 ? (100 * a / b).toFixed(1).replace('.', ',') + ' %' : '—');
   const PAGE = 15;
+  const CHUA_QT = '(chưa quy thuộc)';
   const POLL_MS = 30000;
   const STALE_MS = 180000; // máy chủ làm mới mỗi 60 s ⟹ quá 3 phút không có bản mới = dữ liệu cũ
-  const R = { resp: null, netError: null, fetchedAt: 0, range: '30', project: 'all', model: 'all', q: '', page: 1, tab: 'tong-quan', charts: {} };
+  const R = { resp: null, netError: null, fetchedAt: 0, range: '30', project: 'all', model: 'all', cli: 'all', acc: 'all', q: '', page: 1, tab: 'tong-quan', charts: {} };
 
   function data() { return R.resp && R.resp.data ? R.resp.data : null; }
 
@@ -53,6 +54,8 @@
     return d.khoi.filter((k) => {
       if (from && (!k.ngay || k.ngay < from)) return false;
       if (R.model !== 'all' && k.model !== R.model) return false;
+      if (R.cli !== 'all' && k.cli !== R.cli) return false;
+      if (R.acc !== 'all' && (k.tai_khoan || CHUA_QT) !== R.acc) return false;
       if (R.project !== 'all') {
         const p = d.phien[k.phien];
         if (((p && p.du_an) || '') !== (R.project === '(ngoài)' ? '' : R.project)) return false;
@@ -61,7 +64,7 @@
     });
   }
   function sum(ks) {
-    const t = { n: 0, n_du: 0, n_sub: 0, input: 0, cache_read: 0, cache_write: 0, output: 0 };
+    const t = { n: 0, n_du: 0, n_sub: 0, input: 0, cache_read: 0, cache_write: 0, output: 0, reasoning: 0 };
     for (const k of ks) for (const f in t) t[f] += k[f] || 0;
     t.inTong = t.input + t.cache_read + t.cache_write;
     t.tong = t.inTong + t.output;
@@ -90,13 +93,12 @@
     const chart = (id, title, sub) => `<div class="card report-chart-card"><div class="card-top"><div><h2>${title}</h2><p>${sub}</p></div></div>` +
       `<div class="report-chart" id="${id}" data-testid="${id}"></div><div class="chart-foot" id="${id}-foot"></div></div>`;
     return `<div class="page report-page" id="rp-root"><div class="page-top"><div><div class="eyebrow">Báo cáo token</div><h1>Token đã dùng</h1>` +
-      `<p>Đếm từ nhật ký phiên Claude trên máy này — mỗi lượt gọi model tính MỘT lần. Không có tiền, không gọi dịch vụ nào.</p></div>` +
+      `<p>Đếm từ nhật ký phiên Claude và kho opencode trên máy này — mỗi lượt gọi model tính MỘT lần. Không có tiền, không gọi dịch vụ nào.</p></div>` +
       `<div class="actions"><button type="button" class="link-button" data-rp="csv" data-testid="rp-csv">Xuất CSV</button></div></div>` +
       `<div id="rp-notice"></div>` +
       `<div class="report-filters">${sel('rp-range', 'Khoảng thời gian', [['7', '7 ngày'], ['30', '30 ngày'], ['90', '90 ngày'], ['all', 'Toàn bộ']], R.range)}` +
       `${sel('rp-project', 'Dự án', [['all', 'Mọi dự án']], 'all')}${sel('rp-model', 'Model', [['all', 'Mọi model']], 'all')}` +
-      `<label class="report-filter"><span>CLI</span><select disabled><option>Claude</option></select></label>` +
-      `<label class="report-filter"><span>Tài khoản</span><select disabled><option>Chưa quy thuộc</option></select></label></div>` +
+      `${sel('rp-cli', 'CLI', [['all', 'Mọi CLI']], 'all')}${sel('rp-acc', 'Tài khoản', [['all', 'Mọi tài khoản']], 'all')}</div>` +
       `<div class="report-tabs" role="tablist">${[['tong-quan', 'Tổng quan'], ['theo-phien', 'Theo phiên'], ['nguon', 'Nguồn dữ liệu']]
         .map(([k, t]) => `<button type="button" role="tab" data-rp-tab="${k}" class="${R.tab === k ? 'active' : ''}" aria-selected="${R.tab === k}">${t}</button>`).join('')}</div>` +
       `<section data-rp-panel="tong-quan"><div class="report-kpis" id="rp-kpis" data-testid="rp-kpis"></div>` +
@@ -197,19 +199,24 @@
   function kpisHtml(ks) {
     const t = sum(ks);
     if (ks.length === 0) return '<div class="card report-kpi" data-testid="rp-empty"><span>Tổng token</span><strong>chưa đo</strong><small>Chưa có usage trong phạm vi lọc — không phải 0.</small></div>';
+    if (t.n_du === 0) {
+      // Có lượt nhưng KHÔNG lượt nào đủ số (lỗi / đang chạy) ⟹ «chưa đo», không phải «≥ 0» (đo 30/11: acc10 có 2 lượt đều lỗi).
+      return `<div class="card report-kpi" data-testid="rp-empty"><span>Tổng token</span><strong>chưa đo</strong><small>${fmt(t.n)} lượt trong phạm vi, không lượt nào có đủ số (lỗi hoặc đang chạy) — không phải 0.</small></div>`;
+    }
     const thieu = t.n - t.n_du;
     const ge = thieu > 0 ? '≥ ' : '';
     const k = (label, v, small, tid) => `<div class="card report-kpi"><span>${label}</span><strong data-testid="${tid}" title="${esc(fmt(v))}">${ge}${fmtc(v)}</strong><small>${small}</small></div>`;
     return k('Tổng token', t.tong, `${fmt(t.n_du)}/${fmt(t.n)} lượt đủ số${thieu ? ` · ${fmt(thieu)} lượt thiếu, không cộng` : ''}`, 'rp-k-tong') +
       k('Input tổng', t.inTong, `chưa cache ${fmtc(t.input)} · ghi cache ${fmtc(t.cache_write)}`, 'rp-k-input') +
-      k('Output', t.output, `${fmt(t.n_sub)} lượt của subagent`, 'rp-k-output') +
+      k('Output', t.output, `${fmt(t.n_sub)} lượt của subagent${t.reasoning ? ` · reasoning ${fmtc(t.reasoning)} khai riêng, chưa cộng` : ''}`, 'rp-k-output') +
       k('Đọc cache', t.cache_read, `tỷ lệ đọc cache ${pct(t.cache_read, t.inTong)}`, 'rp-k-cache');
   }
 
   function sessionRows(d, ks) {
     return groupBy(ks, (k) => k.phien).map(([id, t]) => {
       const p = d.phien[id] || {};
-      return { id, du_an: p.du_an || '', cwd: p.cwd || '', cuoi: p.ts_cuoi || '', t };
+      const k0 = ks.find((k) => k.phien === id) || {};
+      return { id, du_an: p.du_an || '', cwd: p.cwd || '', cuoi: p.ts_cuoi || '', cli: k0.cli || '', acc: k0.tai_khoan || CHUA_QT, t };
     }).sort((a, b) => b.t.tong - a.t.tong);
   }
   function tableHtml(rows) {
@@ -222,10 +229,10 @@
     const from = (R.page - 1) * PAGE;
     const tr = all.slice(from, from + PAGE).map((r, i) => `<tr data-testid="rp-row"><td>${from + i + 1}</td>` +
       `<td><a href="#chat/${encodeURIComponent(r.id)}"><code>${esc(r.id.slice(0, 8))}</code></a></td><td>${esc(r.du_an || '(ngoài)')}</td>` +
-      `<td title="${esc(r.cwd)}">${esc(r.cwd.split('/').filter(Boolean).slice(-2).join('/'))}</td>` +
+      `<td title="${esc(r.cwd)}">${esc(r.cwd.split('/').filter(Boolean).slice(-2).join('/'))}</td><td>${esc(r.cli)}<br><small>${esc(r.acc)}</small></td>` +
       `<td>${fmt(r.t.n_du)}/${fmt(r.t.n)}</td><td>${fmt(r.t.inTong)}</td><td>${fmt(r.t.output)}</td><td>${fmt(r.t.cache_read)}</td><td><b>${fmt(r.t.tong)}</b></td>` +
       `<td title="${esc(r.cuoi)}">${r.cuoi ? esc(new Date(r.cuoi).toLocaleString('vi-VN')) : '—'}</td></tr>`).join('');
-    return `<div class="table-wrap"><table><thead><tr><th>STT</th><th>Phiên</th><th>Dự án</th><th>Thư mục</th><th>Lượt đủ/tổng</th><th>Input tổng</th><th>Output</th><th>Đọc cache</th><th>Tổng</th><th>Lượt cuối</th></tr></thead><tbody>${tr}</tbody></table></div>` +
+    return `<div class="table-wrap"><table><thead><tr><th>STT</th><th>Phiên</th><th>Dự án</th><th>Thư mục</th><th>CLI · tài khoản</th><th>Lượt đủ/tổng</th><th>Input tổng</th><th>Output</th><th>Đọc cache</th><th>Tổng</th><th>Lượt cuối</th></tr></thead><tbody>${tr}</tbody></table></div>` +
       `<div class="table-footer"><span data-testid="rp-range">Hiện ${from + 1}–${Math.min(from + PAGE, all.length)} / ${all.length} phiên${all.length !== rows.length ? ` (lọc từ ${rows.length})` : ''}</span>` +
       `<div class="pager"><button data-rp="prev"${R.page <= 1 ? ' disabled' : ''}>‹ Trước</button><span class="current" data-testid="rp-page">Trang ${R.page}/${pages}</span><button data-rp="next"${R.page >= pages ? ' disabled' : ''}>Sau ›</button></div></div>`;
   }
@@ -233,7 +240,11 @@
   function nguonHtml(d) {
     const n = d.nguon;
     const row = (k, v) => `<dt>${k}</dt><dd>${v}</dd>`;
-    return `<dl class="meta">${row('Nguồn', 'Nhật ký phiên Claude CLI (.jsonl) — cả subagent')}` +
+    const oc = (n.opencode || []).map((o) => row(`opencode · ${esc(o.tai_khoan)}`, o.loi
+      ? `<b class="report-partial">không đọc được kho: ${esc(o.loi)}</b>`
+      : `${fmt(o.so_luot)} lượt (${fmt(o.luot_thieu)} thiếu số) · ${fmt(o.so_phien)} phiên · input theo lượt ${fmt(o.input_luot)} / bộ đếm phiên ${fmt(o.input_phien)}` +
+        `${o.input_phien !== o.input_luot ? ` <small class="report-partial">— chênh ${fmt(Math.abs(o.input_phien - o.input_luot))}: lượt cũ không còn trong kho, KHÔNG tính</small>` : ''}`)).join('');
+    return `<dl class="meta">${row('Nguồn Claude', 'Nhật ký phiên Claude CLI (.jsonl) — cả subagent')}` +
       row('Tệp đã đọc', `${fmt(n.so_tep)}${n.tep_loi ? ` · <b class="report-partial">${fmt(n.tep_loi)} tệp không đọc được</b>` : ''}`) +
       row('Dòng có usage', fmt(n.dong_co_usage)) +
       row('Dòng trùng đã bỏ', `${fmt(n.dong_trung)} <small>(CLI ghi một dòng cho mỗi khối nội dung của cùng một lượt)</small>`) +
@@ -243,8 +254,8 @@
       row('Lượt không có mã', fmt(n.dong_khong_id)) + row('Lượt không đọc được ngày', fmt(n.khong_ngay)) +
       row('Khoảng dữ liệu', `${esc(n.ts_dau ? new Date(n.ts_dau).toLocaleString('vi-VN') : '—')} → ${esc(n.ts_cuoi ? new Date(n.ts_cuoi).toLocaleString('vi-VN') : '—')}`) +
       row('Múi giờ chia ngày', esc(n.mui_gio)) + row('Tài khoản', esc(n.tai_khoan)) +
-      row('Đọc lúc', R.resp && R.resp.ok_at_ms ? esc(new Date(R.resp.ok_at_ms).toLocaleTimeString('vi-VN')) : '—') + '</dl>' +
-      '<p class="chart-foot">Phiên opencode chưa được đếm ở bản này.</p>';
+      oc + row('Đọc lúc', R.resp && R.resp.ok_at_ms ? esc(new Date(R.resp.ok_at_ms).toLocaleTimeString('vi-VN')) : '—') + '</dl>' +
+      '<p class="chart-foot">opencode: đếm theo từng lượt trong kho; «reasoning» khai riêng, chưa biết có nằm trong output nên không cộng vào tổng.</p>';
   }
 
   function update() {
@@ -262,6 +273,8 @@
     const models = [...new Set(d.khoi.map((k) => k.model))].sort();
     fillSelect('rp-project', projects, R.project, 'Mọi dự án');
     fillSelect('rp-model', models, R.model, 'Mọi model');
+    fillSelect('rp-cli', [...new Set(d.khoi.map((k) => k.cli))].sort(), R.cli, 'Mọi CLI');
+    fillSelect('rp-acc', [...new Set(d.khoi.map((k) => k.tai_khoan || CHUA_QT))].sort(), R.acc, 'Mọi tài khoản');
     const ks = blocks(d);
     $('#rp-kpis').innerHTML = kpisHtml(ks);
     drawCharts(ks);
@@ -273,8 +286,8 @@
   function csv() {
     const rows = R.rows || [];
     const q = (s) => '"' + String(s).replace(/"/g, '""') + '"';
-    const head = ['phien', 'du_an', 'cwd', 'luot_du', 'luot', 'input_chua_cache', 'doc_cache', 'ghi_cache', 'input_tong', 'output', 'tong', 'luot_cuoi'];
-    const body = rows.map((r) => [r.id, r.du_an, r.cwd, r.t.n_du, r.t.n, r.t.input, r.t.cache_read, r.t.cache_write, r.t.inTong, r.t.output, r.t.tong, r.cuoi].map(q).join(','));
+    const head = ['phien', 'du_an', 'cwd', 'cli', 'tai_khoan', 'luot_du', 'luot', 'input_chua_cache', 'doc_cache', 'ghi_cache', 'input_tong', 'output', 'tong', 'luot_cuoi'];
+    const body = rows.map((r) => [r.id, r.du_an, r.cwd, r.cli, r.acc, r.t.n_du, r.t.n, r.t.input, r.t.cache_read, r.t.cache_write, r.t.inTong, r.t.output, r.t.tong, r.cuoi].map(q).join(','));
     const blob = new Blob(['﻿' + [head.join(','), ...body].join('\r\n')], { type: 'text/csv;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -303,6 +316,8 @@
     if (id === 'rp-range') R.range = e.target.value;
     else if (id === 'rp-project') R.project = e.target.value;
     else if (id === 'rp-model') R.model = e.target.value;
+    else if (id === 'rp-cli') R.cli = e.target.value;
+    else if (id === 'rp-acc') R.acc = e.target.value;
     else return;
     R.page = 1; update();
   });

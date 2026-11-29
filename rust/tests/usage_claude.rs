@@ -208,7 +208,7 @@ fn tong_hop_cong_chi_ban_ghi_du_va_noi_phan_thieu() {
     s += "\n";
     let mut scan = Scan::default();
     quet_claude(Cursor::new(s), "t", &mut scan);
-    let v = tong_hop(&scan, std::path::Path::new("/p"));
+    let v = tong_hop(&scan, std::path::Path::new("/p"), &[]);
     let khoi = v["khoi"].as_array().expect("khoi");
     let n: u64 = khoi.iter().map(|k| k["n"].as_u64().unwrap_or(0)).sum();
     let n_du: u64 = khoi.iter().map(|k| k["n_du"].as_u64().unwrap_or(0)).sum();

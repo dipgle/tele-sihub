@@ -711,12 +711,20 @@ fn produce_usage(
     bo_nho: &mut crate::usage::BoNho,
 ) -> Result<serde_json::Value, String> {
     let root = cfg.claude_transcript_root().join("projects");
-    let scan = bo_nho
+    let mut scan = bo_nho
         .quet(&root)
         .map_err(|e| format!("không đọc được thư mục nhật ký {}: {e}", root.display()))?;
+    // opencode: mỗi tài khoản một kho riêng ⟹ quy thuộc được. Kho chưa có = acc chưa từng chạy, không phải lỗi.
+    let mut oc = Vec::new();
+    for acc in cfg.claude_accounts.iter().filter(|a| a.is_opencode()) {
+        let db = crate::opencode::db_path(acc);
+        if db.is_file() {
+            oc.push(crate::usage::quet_opencode(&db, &acc.name, &mut scan));
+        }
+    }
     let goc =
         std::fs::canonicalize(&cfg.workspace_root).unwrap_or_else(|_| cfg.workspace_root.clone());
-    Ok(crate::usage::tong_hop(&scan, &goc))
+    Ok(crate::usage::tong_hop(&scan, &goc, &oc))
 }
 
 /// Danh sách phiên THẬT: cùng nguồn với `huba sessions --json` (snapshot + đánh dấu phiên do huba mở).

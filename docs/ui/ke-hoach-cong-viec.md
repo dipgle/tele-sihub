@@ -131,7 +131,7 @@ là symlink về CÙNG một thư mục ⟹ tài khoản KHÔNG suy được t�
 | ✅ K5.3 | Bộ đệm theo tệp (cỡ + mtime) — chỉ đọc lại tệp đổi | ca `bo_nho_chi_doc_lai…`: không đổi ⟹ 0 tệp đọc lại; tệp mất ⟹ lượt biến mất | 🅷 |
 | ✅ K5.4 | `GET /api/usage` (làm mới 60 s, lỗi GIỮ bản cũ) — khối ngày×model×phiên + nguồn/độ phủ | đối chiếu bộ đếm Python ĐỘC LẬP trên nhật ký thật: 6/6 chỉ số KHỚP (`ui-test/doi-chieu-usage.py`) | 🅷 |
 | ✅ K5.5 | Màn «Báo cáo token»: thẻ tổng · 4 biểu đồ ECharts (offline, `ui/vendor`) · bảng theo phiên STT/tìm/phân trang · CSV · tab Nguồn | `ui-test/e2e-bao-cao.mjs` Chromium+WebKit 36/36 trên máy chủ + nhật ký THẬT; cấy 2 lỗi giao diện ⟹ 4 đỏ | 🅷 |
-| K5.6 | Phiên opencode: đếm token từ kho `opencode.db` | số khớp bộ đếm độc lập trên kho thật | 🅷 |
+| ✅ K5.6 | Phiên opencode: đếm token theo LƯỢT từ kho `opencode.db` của từng acc (quy thuộc tài khoản được) · reasoning hiện riêng, không cộng · chênh với bộ đếm phiên nói ra ở tab Nguồn · ô lọc CLI + Tài khoản | `tests/usage_opencode` 2/2 (cấy «cộng reasoning» ⟹ đỏ) · tổng opencode trên màn 1.685.923.269 = cộng thẳng bằng `sqlite3` trên 3 kho · e2e 44/44 (lộ + sửa: acc10 chỉ có lượt lỗi từng hiện «≥ 0», nay «chưa đo») | 🅷 |
 
 **Đo trước cho K5.6 (30/11, chỉ đọc kho acc8/acc9):** mỗi lượt có `session_message.type='assistant'` với `data.tokens = {input, output, reasoning, cache:{read,write}}`
 (acc8 4.820 lượt `opencode-go` · acc9 2.824 lượt `openai`). ① `input` KHÔNG gồm cache: `cache.read > input` ở 4.743/4.820 và 2.768/2.824 lượt

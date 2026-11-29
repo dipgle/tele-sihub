@@ -55,13 +55,15 @@ function theoDoi(page) {
 
 // Phép cộng ĐỘC LẬP (không dùng mã của reports.js): lọc khối theo ngày/model rồi cộng.
 const isoDay = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-function tongKhoi(d, { days = 30, model = null } = {}) {
+function tongKhoi(d, { days = 30, model = null, cli = null, acc = null } = {}) {
   let from = '';
   if (days) { const x = new Date(); x.setDate(x.getDate() - (days - 1)); from = isoDay(x); }
   let tong = 0, n = 0, n_du = 0;
   for (const k of d.khoi) {
     if (from && (!k.ngay || k.ngay < from)) continue;
     if (model && k.model !== model) continue;
+    if (cli && k.cli !== cli) continue;
+    if (acc && (k.tai_khoan || '(chưa quy thuộc)') !== acc) continue;
     tong += k.input + k.cache_read + k.cache_write + k.output;
     n += k.n; n_du += k.n_du;
   }
@@ -111,11 +113,40 @@ async function chayEngine(ten, tc) {
 
   // R4 — lọc model (chọn model ÍT token nhất để chắc chắn khác tổng).
   const models = [...new Set(api.khoi.map((k) => k.model))];
-  const mNho = models.map((m) => [m, tongKhoi(api, { days: 0, model: m }).tong]).sort((a, b) => a[1] - b[1])[0];
+  const mNho = models.map((m) => [m, tongKhoi(api, { days: 0, model: m })]).filter((x) => x[1].n_du > 0).map((x) => [x[0], x[1].tong]).sort((a, b) => a[1] - b[1])[0];
   await page.selectOption('#rp-model', mNho[0]);
   const manM = await soTrongTitle(page.locator('[data-testid=rp-k-tong]'));
   ca(P(`R4 lọc model «${mNho[0]}» ⟹ Tổng = cộng riêng model ấy`), manM === mNho[1] && (models.length < 2 || manM !== manAll), `màn ${manM} · cộng ${mNho[1]}`);
   await page.selectOption('#rp-model', 'all');
+
+  // R4b — lọc CLI và tài khoản (K5.6: opencode quy thuộc theo kho của từng acc).
+  const clis = [...new Set(api.khoi.map((k) => k.cli))];
+  if (clis.includes('opencode')) {
+    await page.selectOption('#rp-cli', 'opencode');
+    const manOc = await soTrongTitle(page.locator('[data-testid=rp-k-tong]'));
+    const kOc = tongKhoi(api, { days: 0, cli: 'opencode' }).tong;
+    ca(P('R4b lọc CLI «opencode» ⟹ Tổng = cộng riêng opencode'), manOc === kOc && kOc > 0, `màn ${manOc} · cộng ${kOc}`);
+    const accs = [...new Set(api.khoi.filter((k) => k.cli === 'opencode').map((k) => k.tai_khoan))].sort();
+    await page.selectOption('#rp-cli', 'all');
+    const coSo = accs.find((a) => tongKhoi(api, { days: 0, acc: a }).n_du > 0);
+    if (coSo) {
+      await page.selectOption('#rp-acc', coSo);
+      const manAcc = await soTrongTitle(page.locator('[data-testid=rp-k-tong]'));
+      const kAcc = tongKhoi(api, { days: 0, acc: coSo }).tong;
+      ca(P(`R4c lọc tài khoản «${coSo}» ⟹ Tổng = cộng riêng tài khoản ấy`), manAcc === kAcc && kAcc > 0, `màn ${manAcc} · cộng ${kAcc}`);
+    }
+    // Tài khoản có lượt mà KHÔNG lượt nào đủ số (đo thật 30/11: acc10, 2 lượt đều lỗi) ⟹ «chưa đo», không «≥ 0».
+    const khongSo = accs.find((a) => { const x = tongKhoi(api, { days: 0, acc: a }); return x.n > 0 && x.n_du === 0; });
+    if (khongSo) {
+      await page.selectOption('#rp-acc', khongSo);
+      const kp = (await page.locator('#rp-kpis').textContent()) || '';
+      ca(P(`R4d tài khoản «${khongSo}» có lượt nhưng không lượt nào đủ số ⟹ «chưa đo», không «≥ 0»`), kp.includes('chưa đo') && !kp.includes('≥'), kp.slice(0, 90));
+    }
+    await page.selectOption('#rp-acc', 'all');
+  } else {
+    khongDo++;
+    console.log(P('KHÔNG ĐO ĐƯỢC R4b/R4c: /api/usage không có khối opencode nào'));
+  }
 
   // R5 — bốn biểu đồ vẽ thật (SVG có hình), không phải khung trống.
   const hinh = await page.evaluate(() => ['rp-c-ngay', 'rp-c-model', 'rp-c-input', 'rp-c-cache']
@@ -162,6 +193,8 @@ async function chayEngine(ten, tc) {
   const fmtVi = (n) => new Intl.NumberFormat('vi-VN').format(n);
   ca(P('R8 Nguồn: số dòng trùng đã bỏ + số lượt khớp API, nói rõ tài khoản chưa quy thuộc'),
     ng.includes(fmtVi(api.nguon.dong_trung)) && ng.includes(fmtVi(api.nguon.so_luot)) && ng.includes('chưa quy thuộc'), ng.slice(0, 120));
+  ca(P('R8b Nguồn: mỗi kho opencode một dòng, nêu chênh lượt/bộ đếm phiên'), (api.nguon.opencode || []).length > 0 &&
+    api.nguon.opencode.every((o) => ng.includes('opencode · ' + o.tai_khoan) && ng.includes(fmtVi(o.input_phien))), (api.nguon.opencode || []).map((o) => o.tai_khoan).join(','));
   await page.screenshot({ path: `${SHOTS}/${ten}-k5-nguon.png`, fullPage: true });
   ca(P('R10 0 lỗi console / trang / yêu cầu trên dữ liệu thật'), loi.length === 0, loi.slice(0, 3).join(' | '));
 

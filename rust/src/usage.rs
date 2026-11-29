@@ -36,6 +36,12 @@ pub struct UsageRec {
     pub cache_read: Option<u64>,
     pub cache_write: Option<u64>,
     pub output: Option<u64>,
+    /// Token suy luận khi nguồn khai RIÊNG (opencode). Chưa biết có nằm trong `output` không ⟹ KHÔNG cộng vào tổng.
+    pub reasoning: Option<u64>,
+    /// `claude` | `opencode`.
+    pub cli: String,
+    /// Tài khoản khi nguồn nói chắc (kho opencode thuộc đúng một acc). Rỗng = chưa quy thuộc.
+    pub tai_khoan: String,
     #[serde(skip)]
     pub request_id: String,
 }
@@ -151,6 +157,9 @@ fn quet_mot<R: BufRead>(r: R, ten: &str, subagent: bool, scan: &mut Scan) {
             cache_read: so(u, "cache_read_input_tokens"),
             cache_write: so(u, "cache_creation_input_tokens"),
             output: so(u, "output_tokens"),
+            reasoning: None,
+            cli: "claude".into(),
+            tai_khoan: String::new(),
             request_id: String::new(),
         };
         let rq = chu(&d, "requestId");
@@ -328,6 +337,118 @@ pub fn quet_thu_muc(root: &Path) -> Result<Scan> {
     BoNho::default().quet(root)
 }
 
+/// Đối chiếu một kho opencode: tổng theo LƯỢT (thứ được tính) vs bộ đếm TÍCH LUỸ của phiên (`session_v2.tokens_*`).
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct OpencodeNguon {
+    pub tai_khoan: String,
+    pub so_phien: u64,
+    pub so_luot: u64,
+    pub luot_thieu: u64,
+    pub input_luot: u64,
+    pub output_luot: u64,
+    pub input_phien: u64,
+    pub output_phien: u64,
+    pub loi: Option<String>,
+}
+
+/// Đọc usage từ kho opencode của MỘT tài khoản (chỉ đọc).
+///
+/// Đo 30/11 (acc8 4.820 lượt · acc9 2.824 lượt): mỗi lượt `session_message.type='assistant'` mang
+/// `data.tokens = {input, output, reasoning, cache:{read,write}}`; `input` KHÔNG gồm cache (cache.read > input ở 98 %
+/// lượt) ⟹ cùng ngữ nghĩa Claude. Bộ đếm của phiên là tích luỹ và KHÔNG bằng tổng lượt còn trong kho ⟹ tính theo
+/// LƯỢT, phần chênh trả về ở [`OpencodeNguon`] để màn hình nói ra. Lượt thiếu `tokens` (đang chạy / hỏng) ⟹ `None`.
+pub fn quet_opencode(db: &Path, tai_khoan: &str, scan: &mut Scan) -> OpencodeNguon {
+    let mut ng = OpencodeNguon {
+        tai_khoan: tai_khoan.to_string(),
+        ..Default::default()
+    };
+    let r = (|| -> Result<()> {
+        let conn = rusqlite::Connection::open_with_flags(
+            db,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_millis(500))?;
+        let mut st = conn.prepare(
+            "SELECT m.id, m.session_id, m.time_created, m.data, s.directory, s.parent_id \
+             FROM session_message m JOIN session_v2 s ON s.id = m.session_id \
+             WHERE m.type = 'assistant' ORDER BY m.time_created, m.id",
+        )?;
+        let mut rows = st.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let sid: String = row.get(1)?;
+            let t: i64 = row.get(2)?;
+            let data: String = row.get(3)?;
+            let dir: String = row.get::<_, Option<String>>(4)?.unwrap_or_default();
+            let parent: Option<String> = row.get(5)?;
+            let d: Value = match serde_json::from_str(&data) {
+                Ok(v) => v,
+                Err(_) => {
+                    scan.dong_hong += 1;
+                    continue;
+                }
+            };
+            let tk = d.get("tokens");
+            let g = |k: &str| tk.and_then(|x| x.get(k)).and_then(Value::as_u64);
+            let c = |k: &str| {
+                tk.and_then(|x| x.get("cache"))
+                    .and_then(|x| x.get(k))
+                    .and_then(Value::as_u64)
+            };
+            let ts = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(t)
+                .map(|x| x.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+                .unwrap_or_default();
+            let rec = UsageRec {
+                msg_id: format!("oc:{tai_khoan}:{id}"),
+                session_id: sid,
+                ts,
+                model: d
+                    .get("model")
+                    .and_then(|m| m.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                cwd: dir,
+                subagent: parent.is_some_and(|p| !p.is_empty()),
+                input: g("input"),
+                cache_read: c("read"),
+                cache_write: c("write"),
+                output: g("output"),
+                reasoning: g("reasoning"),
+                cli: "opencode".into(),
+                tai_khoan: tai_khoan.to_string(),
+                request_id: String::new(),
+            };
+            ng.so_luot += 1;
+            if rec.du() {
+                ng.input_luot += rec.input.unwrap_or(0);
+                ng.output_luot += rec.output.unwrap_or(0);
+            } else {
+                ng.luot_thieu += 1;
+            }
+            scan.dong_co_usage += 1;
+            dua_vao(scan, rec, "");
+        }
+        let (n, i, o): (i64, Option<i64>, Option<i64>) = conn.query_row(
+            "SELECT count(*), sum(tokens_input), sum(tokens_output) FROM session_v2",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        ng.so_phien = n.max(0) as u64;
+        ng.input_phien = i.unwrap_or(0).max(0) as u64;
+        ng.output_phien = o.unwrap_or(0).max(0) as u64;
+        Ok(())
+    })();
+    if let Err(e) = r {
+        crate::logging::warn(
+            "usage_opencode_unreadable",
+            json!({"db": db.display().to_string(), "acc": tai_khoan, "err": e.to_string()}),
+        );
+        ng.loi = Some(e.to_string());
+    }
+    ng
+}
+
 /// Dự án của một `cwd`: thành phần ĐẦU dưới gốc workspace (đường đã giải symlink). Ngoài gốc ⟹ rỗng.
 pub fn du_an_cua(cwd: &str, goc: &Path) -> String {
     Path::new(cwd)
@@ -340,7 +461,7 @@ pub fn du_an_cua(cwd: &str, goc: &Path) -> String {
 
 /// Gom về «khối» (ngày giờ máy × model × phiên) để giao diện tự lọc/cộng mà không phải tải
 /// từng lượt. Tổng chỉ cộng bản ghi ĐỦ; `n - n_du` là phần thiếu, công bố riêng.
-pub fn tong_hop(scan: &Scan, goc: &Path) -> Value {
+pub fn tong_hop(scan: &Scan, goc: &Path, oc: &[OpencodeNguon]) -> Value {
     use chrono::{DateTime, Local};
     #[derive(Default)]
     struct K {
@@ -351,8 +472,10 @@ pub fn tong_hop(scan: &Scan, goc: &Path) -> Value {
         cache_read: u64,
         cache_write: u64,
         output: u64,
+        reasoning: u64,
     }
-    let mut khoi: std::collections::BTreeMap<(String, String, String), K> = Default::default();
+    type Khoa = (String, String, String, String, String);
+    let mut khoi: std::collections::BTreeMap<Khoa, K> = Default::default();
     let mut phien: std::collections::BTreeMap<String, (String, String, String)> =
         Default::default();
     let mut khong_ngay = 0u64;
@@ -374,7 +497,13 @@ pub fn tong_hop(scan: &Scan, goc: &Path) -> Value {
             }
         }
         let k = khoi
-            .entry((ngay, r.model.clone(), r.session_id.clone()))
+            .entry((
+                ngay,
+                r.model.clone(),
+                r.session_id.clone(),
+                r.cli.clone(),
+                r.tai_khoan.clone(),
+            ))
             .or_default();
         k.n += 1;
         if r.subagent {
@@ -386,6 +515,7 @@ pub fn tong_hop(scan: &Scan, goc: &Path) -> Value {
             k.cache_read += r.cache_read.unwrap_or(0);
             k.cache_write += r.cache_write.unwrap_or(0);
             k.output += r.output.unwrap_or(0);
+            k.reasoning += r.reasoning.unwrap_or(0);
         }
         let p = phien
             .entry(r.session_id.clone())
@@ -403,7 +533,8 @@ pub fn tong_hop(scan: &Scan, goc: &Path) -> Value {
     let so_du = scan.recs.iter().filter(|r| r.du()).count();
     json!({
         "nguon": {
-            "loai": "claude-jsonl",
+            "loai": "claude-jsonl + opencode.db",
+            "opencode": oc,
             "so_tep": scan.so_tep,
             "tep_loi": scan.tep_loi,
             "dong_co_usage": scan.dong_co_usage,
@@ -418,10 +549,11 @@ pub fn tong_hop(scan: &Scan, goc: &Path) -> Value {
             "ts_dau": ts_dau,
             "ts_cuoi": ts_cuoi,
             "mui_gio": Local::now().format("%:z").to_string(),
-            "tai_khoan": "chưa quy thuộc — mọi tài khoản chung một thư mục nhật ký",
+            "tai_khoan": "Claude: chưa quy thuộc — mọi tài khoản chung một thư mục nhật ký; opencode: theo kho của từng tài khoản",
         },
-        "khoi": khoi.into_iter().map(|((ngay, model, phien), k)| json!({
-            "ngay": ngay, "model": model, "phien": phien,
+        "khoi": khoi.into_iter().map(|((ngay, model, phien, cli, tai_khoan), k)| json!({
+            "ngay": ngay, "model": model, "phien": phien, "cli": cli, "tai_khoan": tai_khoan,
+            "reasoning": k.reasoning,
             "n": k.n, "n_du": k.n_du, "n_sub": k.n_sub,
             "input": k.input, "cache_read": k.cache_read,
             "cache_write": k.cache_write, "output": k.output,
