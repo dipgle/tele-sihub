@@ -18,7 +18,30 @@
     return NF.format(n);
   };
   const POLL_MS = 15000;
-  const A = { acc: null, ses: null, use: null, err: null, fetchedAt: 0, q: '', open: {} };
+  const A = { acc: null, ses: null, use: null, err: null, fetchedAt: 0, q: '', open: {}, busy: null, kq: null };
+
+  // K6.3 khoá / mở khoá — cửa ghi là `accounts::set_locked` (chung với Telegram và `huba accounts`). Hỏi xác nhận trước:
+  // khoá ⟹ huba thôi tự chọn / tự mở phiên trên tài khoản ấy. Kết quả nói NGUYÊN VĂN lời máy chủ; lỗi thì không đổi gì trên màn.
+  async function doiKhoa(ten, khoa) {
+    if (A.busy) return;
+    const hoi = khoa
+      ? `Khoá ${ten}? huba sẽ thôi tự chọn và tự mở phiên trên tài khoản này (phiên đang chạy không bị đóng).`
+      : `Mở khoá ${ten}? huba sẽ dùng lại tài khoản này.`;
+    if (!window.confirm(hoi)) return;
+    A.busy = ten; A.kq = null; update();
+    try {
+      const r = await fetch('/api/accounts/' + encodeURIComponent(ten) + '/lock', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ locked: khoa }),
+      });
+      const j = await r.json().catch(() => ({}));
+      A.kq = r.ok ? { ok: true, msg: (j.data && j.data.message) || 'Đã đổi.' } : { ok: false, msg: j.error || 'Máy chủ huba trả mã ' + r.status };
+    } catch (e) {
+      A.kq = { ok: false, msg: 'Mất kết nối tới huba (' + e.message + ') — chưa rõ đã đổi hay chưa; xem lại cột khoá sau lần làm mới.' };
+    }
+    A.busy = null;
+    await load();
+  }
 
   async function getJson(url) {
     const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
@@ -61,7 +84,7 @@
 
   function shell() {
     return `<div class="page" id="ac-root"><div class="page-top"><div><div class="eyebrow">Tài khoản & model</div><h1>Tài khoản trên máy này</h1>` +
-      `<p>Đọc từ cấu hình huba + sổ của từng CLI, làm mới mỗi ${POLL_MS / 1000} giây. Thêm · sửa · khoá: chạy <code>huba accounts</code> (sẽ đưa vào đây ở bước sau).</p></div></div>` +
+      `<p>Đọc từ cấu hình huba + sổ của từng CLI, làm mới mỗi ${POLL_MS / 1000} giây. Khoá / mở khoá ngay tại đây; thêm · sửa · đăng nhập: chạy <code>huba accounts</code>.</p></div></div>` +
       `<div id="ac-notice"></div><div class="summary-grid" id="ac-sum"></div>` +
       `<div class="card"><div class="toolbar"><label class="sr-only" for="ac-q">Tìm tài khoản</label>` +
       `<input id="ac-q" type="search" placeholder="Tìm theo tên, CLI, model…" autocomplete="off"></div><div id="ac-table" data-testid="ac-table"></div></div></div>`;
@@ -70,9 +93,10 @@
   function update() {
     const d = A.acc && A.acc.data;
     const n = $('#ac-notice');
-    if (A.err) n.innerHTML = `<div class="notice error" role="alert" data-testid="ac-notice">⚠ ${esc(A.err)}${d ? ' — đang hiện dữ liệu CŨ.' : ''}</div>`;
-    else if (A.acc && A.acc.error) n.innerHTML = `<div class="notice error" role="alert" data-testid="ac-notice">⚠ Lần đọc gần nhất lỗi: ${esc(A.acc.error)}.${d ? ' Đang hiện dữ liệu CŨ.' : ''}</div>`;
-    else n.innerHTML = '';
+    const kq = A.kq ? `<div class="notice ${A.kq.ok ? 'info' : 'error'}" role="status" data-testid="ac-kq" data-ok="${A.kq.ok ? 1 : 0}">${esc(A.kq.msg)}</div>` : '';
+    if (A.err) n.innerHTML = kq + `<div class="notice error" role="alert" data-testid="ac-notice">⚠ ${esc(A.err)}${d ? ' — đang hiện dữ liệu CŨ.' : ''}</div>`;
+    else if (A.acc && A.acc.error) n.innerHTML = kq + `<div class="notice error" role="alert" data-testid="ac-notice">⚠ Lần đọc gần nhất lỗi: ${esc(A.acc.error)}.${d ? ' Đang hiện dữ liệu CŨ.' : ''}</div>`;
+    else n.innerHTML = kq;
     if (!d) {
       $('#ac-table').innerHTML = `<p data-testid="ac-loading">${A.acc && A.acc.loading ? 'Đang đọc danh sách tài khoản lần đầu…' : 'Chưa có dữ liệu — xem thông báo phía trên.'}</p>`;
       $('#ac-sum').innerHTML = '';
@@ -109,7 +133,8 @@
       const cd = `<span class="pill ${pr.length ? 'amber' : ''}" data-testid="ac-cd">${a.checks.ok}/${a.checks.total}</span>` +
         (pr.length ? `<details${A.open[a.name] ? ' open' : ''} data-ac-open="${esc(a.name)}"><summary>${pr.length} mục</summary><ul class="tight">${pr.map((p) => `<li>${esc(p.text)}</li>`).join('')}</ul></details>` : '');
       return `<tr data-testid="ac-row" data-name="${esc(a.name)}"><td>${i + 1}</td>` +
-        `<td><b>${esc(a.name)}</b>${a.locked ? ' <span class="pill gray" data-testid="ac-khoa">🔒 khoá</span>' : ''}<br><small><code>${esc(a.launch || '')}</code></small></td>` +
+        `<td><b>${esc(a.name)}</b>${a.locked ? ' <span class="pill gray" data-testid="ac-khoa">🔒 khoá</span>' : ''}<br><small><code>${esc(a.launch || '')}</code></small>` +
+        (a.in_config ? `<br><button type="button" class="link-button" data-ac-khoa="${esc(a.name)}" data-khoa="${a.locked ? 0 : 1}"${A.busy ? ' disabled' : ''}>${A.busy === a.name ? 'Đang đổi…' : a.locked ? 'Mở khoá' : 'Khoá'}</button>` : '') + `</td>` +
         `<td>${esc(a.cli)}</td><td>${esc(a.model || 'mặc định của CLI')}${a.effort ? `<br><small>effort ${esc(a.effort)}</small>` : ''}</td>` +
         `<td>${cd}</td><td data-testid="ac-han">${han}</td><td data-testid="ac-phien"${dsPhien ? '' : ' data-chua="1"'}>${dsPhien ? phien[a.name] || 0 : '<span class="muted">chưa đọc</span>'}</td>` +
         `<td data-testid="ac-tok">${coUsage ? (tok[a.name] ? fmtc(tok[a.name]) : '<span class="muted">chưa có</span>') : '<span class="muted">chưa đo</span>'}</td></tr>`;
@@ -125,6 +150,10 @@
     if (!$('#ac-root', main)) { main.innerHTML = shell(); $('#ac-q').value = A.q; update(); }
     if (!timer) { load(); timer = setInterval(() => { if ($('#ac-root')) load(); }, POLL_MS); }
   }
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest && e.target.closest('button[data-ac-khoa]');
+    if (b && !b.disabled && $('#ac-root')) doiKhoa(b.dataset.acKhoa, b.dataset.khoa === '1');
+  });
   document.addEventListener('input', (e) => { if (e.target.id === 'ac-q') { A.q = e.target.value; update(); } });
   document.addEventListener('toggle', (e) => { const n = e.target.dataset && e.target.dataset.acOpen; if (n) A.open[n] = e.target.open; }, true);
   window.HubaAccounts = { mount };
