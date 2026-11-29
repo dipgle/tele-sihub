@@ -148,7 +148,7 @@ Thứ tự: ĐỌC trước, GHI sau; ghi dùng lại đúng hàm của `account
 | # | Việc | Xong khi | Ai |
 |---|---|---|---|
 | ✅ K6.1 | `GET /api/accounts` (làm mới 15 s, lỗi giữ bản cũ): tên · CLI · thư mục · lệnh mở · khoá · model · effort · chẩn đoán (đạt/tổng + mục hỏng) · hạn mức · TÊN biến env; `extra_args` chỉ đếm, `opencode_config` chỉ có/không | `tests/ui_accounts` 2/2 (RED trước; cấy rò `extra_env` ⟹ đỏ) · cấu hình THẬT: 10 tài khoản, 7 giá trị bí mật thật, 0 rò (`ui-test/kiem-accounts-that.py`) | 🅷 |
-| K6.2 | Màn «Tài khoản & model»: bảng STT/tìm, trạng thái chẩn đoán, hạn mức đọc kèm TUỔI (số cũ ⟹ ghi «cũ», không thì là số chết), số phiên đang chạy, token 7 ngày (từ K5) | e2e trên dữ liệu thật: số tài khoản = cấu hình, % = `quota` đọc độc lập | 🅷 |
+| ✅ K6.2 | Màn «Tài khoản & model» (`ui/accounts.js`): bảng STT/tìm, chẩn đoán đạt/tổng + mục hỏng, hạn mức tuần/5 giờ đọc kèm TUỔI («cũ» khi tuổi > thời gian còn tới lúc đặt lại; không có mốc ⟹ xét theo độ dài cửa sổ), phiên đang chạy, token 7 ngày | `ui-test/e2e-tai-khoan.mjs` Chromium+WebKit 32/32: số tài khoản/khoá/tên = đọc độc lập `huba.config.json` (10/8), phiên/acc = `/api/sessions` (7 phiên thật); lộ + sửa 3 lỗi: so «0=0» khi chưa đọc phiên (phép đo mù), 5 giờ không mốc không gắn «cũ», bảng tràn khung; cấy lỗi ⟹ đỏ cả hai chiều | 🅷 |
 | K6.3 | Khoá / mở khoá từ giao diện (POST, Origin + cookie, gọi đúng hàm `accounts_page`) | e2e: khoá ⟹ `huba.config.json` đổi đúng một trường, mở lại ⟹ y như cũ (so byte) | 🅷 |
 | K6.4 | Sửa model / effort | như K6.3 | 🅷 |
 | K6.5 | Thêm tài khoản + đăng nhập: nút mở trang `huba accounts` (đã có, cần cửa sổ Terminal) — không chép lại luồng | bấm ⟹ trang mở | 🅷 + 🅲 |
