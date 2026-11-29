@@ -1306,6 +1306,86 @@ pub fn log_write(via: &str, event: &str, name: &str, extra: Value) {
     crate::logging::info(event, Value::Object(o));
 }
 
+/// Lưu MỘT hàng đã sửa: cấu hình trước (NGUỒN SỰ THẬT), `settings.json` của tài khoản sau. Lỗi settings KHÔNG lùi thay đổi
+/// cấu hình (xem [`apply_settings`]) — câu trả về nói rõ phần nào đã/chưa. Dùng chung cho trang `huba accounts` và `huba ui`.
+pub fn luu_hang(cfg: &Config, row: &ClaudeAccountCfg) -> Result<String, String> {
+    upsert_account(cfg, row.clone())?;
+    Ok(match apply_settings(row) {
+        Ok(a) if a.set.is_empty() => {
+            "đã lưu cấu hình (không có khoá nào cần ghi vào settings.json)".to_string()
+        }
+        Ok(a) => format!(
+            "đã lưu cấu hình + đồng bộ settings.json ({} khoá){}",
+            a.set.len(),
+            if a.unsupported.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\n{} trường chỉ đi qua dòng lệnh: {}",
+                    a.unsupported.len(),
+                    a.unsupported.join("; ")
+                )
+            }
+        ),
+        Err(e) => format!("đã lưu CẤU HÌNH, nhưng settings.json CHƯA đồng bộ: {e}"),
+    })
+}
+
+/// Đổi model + effort của MỘT tài khoản trong cấu hình (K6.4, `huba ui`). Ô trống ⟹ `None` = mặc định của CLI.
+/// Effort đọc theo bộ mức của CLI ấy (Claude: [`crate::effort::LEVELS`] · opencode: [`crate::effort::OPENCODE_LEVELS`]).
+/// Model: không khoảng trắng, không ký tự điều khiển, ≤ 120 ký tự (nó đi thẳng vào dòng lệnh `--model`).
+/// Từ chối ⟹ KHÔNG ghi gì.
+pub fn doi_model_effort(
+    cfg: &Config,
+    name: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    via: &str,
+) -> Result<String, String> {
+    let Some(cu) = cfg.claude_accounts.iter().find(|a| a.name == name) else {
+        let biet: Vec<&str> = cfg
+            .claude_accounts
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect();
+        return Err(format!(
+            "không có tài khoản '{}' trong cấu hình (tài khoản mặc định không sửa từ đây). Máy này khai: {}",
+            crate::exec::truncate(name, 24),
+            biet.join(" · ")
+        ));
+    };
+    let model = model.map(str::trim).filter(|m| !m.is_empty());
+    if let Some(m) = model {
+        if m.chars().count() > 120 || m.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(format!(
+                "tên model '{}' không hợp lệ — không khoảng trắng, không ký tự điều khiển, ≤ 120 ký tự",
+                crate::exec::truncate(m, 40)
+            ));
+        }
+    }
+    let effort = match effort.map(str::trim).filter(|e| !e.is_empty()) {
+        None => None,
+        Some(e) if cu.is_opencode() => Some(crate::effort::parse_opencode_level(e)?.to_string()),
+        Some(e) => Some(crate::effort::parse_level(e)?.to_string()),
+    };
+    let mut row = cu.clone();
+    let truoc = (row.model.clone(), row.effort.clone());
+    row.model = model.map(str::to_string);
+    row.effort = effort;
+    let msg = luu_hang(cfg, &row)?;
+    log_write(
+        via,
+        "account_model_set",
+        name,
+        json!({"model": row.model, "effort": row.effort, "truoc_model": truoc.0, "truoc_effort": truoc.1}),
+    );
+    Ok(format!(
+        "{name}: model {} · effort {} — {msg}",
+        row.model.as_deref().unwrap_or("mặc định của CLI"),
+        row.effort.as_deref().unwrap_or("mặc định")
+    ))
+}
+
 // ── Khoá/mở · dựng thư mục · đồng bộ settings (GĐ 4) ───────────────────────
 
 /// Đặt/bỏ khoá MỘT tài khoản — cửa DUY NHẤT, dùng chung cho buồng chat

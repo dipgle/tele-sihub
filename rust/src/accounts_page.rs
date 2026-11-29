@@ -683,30 +683,8 @@ fn update(cfg: &Config, name: &str, form: &BTreeMap<String, String>, st: &mut Pa
         return detail(cfg, name, st, Some(e)).with_status("400 Bad Request");
     }
 
-    let msg = match accounts::upsert_account(cfg, row.clone()) {
-        Ok(_) => {
-            // Cấu hình là NGUỒN SỰ THẬT, nên ghi nó trước; `settings.json` theo sau.
-            // Lỗi settings KHÔNG lùi thay đổi cấu hình (xem `accounts::apply_settings`).
-            match accounts::apply_settings(&row) {
-                Ok(a) if a.set.is_empty() => {
-                    "đã lưu cấu hình (không có khoá nào cần ghi vào settings.json)".to_string()
-                }
-                Ok(a) => format!(
-                    "đã lưu cấu hình + đồng bộ settings.json ({} khoá){}",
-                    a.set.len(),
-                    if a.unsupported.is_empty() {
-                        String::new()
-                    } else {
-                        format!(
-                            "\n{} trường chỉ đi qua dòng lệnh: {}",
-                            a.unsupported.len(),
-                            a.unsupported.join("; ")
-                        )
-                    }
-                ),
-                Err(e) => format!("đã lưu CẤU HÌNH, nhưng settings.json CHƯA đồng bộ: {e}"),
-            }
-        }
+    let msg = match accounts::luu_hang(cfg, &row) {
+        Ok(m) => m,
         Err(e) => return detail(cfg, name, st, Some(e)).with_status("400 Bad Request"),
     };
     st.flash = Some((format!("{name}: {msg}"), false));
