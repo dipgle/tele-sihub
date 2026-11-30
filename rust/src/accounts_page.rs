@@ -1192,6 +1192,21 @@ fn page_shell(title: &str, flash: Option<(String, bool)>, body: &str) -> String 
 ///
 /// `open_window` = true thì tự mở cửa sổ trình duyệt (người dùng gõ tay);
 /// `--no-open` truyền false — nghiệm thu headless đọc URL in ra, không bật cửa sổ.
+/// Tiến trình cha còn sống không. `ky_vong` = pid cha được khai qua `HUBA_CHA_PID` (khi `huba ui` bật trang này — K6.5);
+/// `None` ⟹ chạy tay từ terminal, không canh. Cha mất ⟹ tiến trình bị nhận nuôi ⟹ pid cha đổi. Thuần.
+pub fn cha_con_song(ky_vong: Option<u32>, hien_tai: u32) -> bool {
+    ky_vong.is_none_or(|p| p == hien_tai)
+}
+
+#[cfg(unix)]
+fn pid_cha() -> u32 {
+    std::os::unix::process::parent_id()
+}
+#[cfg(not(unix))]
+fn pid_cha() -> u32 {
+    0
+}
+
 pub fn serve(cfg: &Config, db: &Db, mo_cua_so: bool) -> Result<()> {
     let (listener, port) = bind_loopback()?;
     let ticket = new_ticket(&listener);
@@ -1205,7 +1220,41 @@ pub fn serve(cfg: &Config, db: &Db, mo_cua_so: bool) -> Result<()> {
 
     let mut login = RealLogin { cfg, db };
     let mut st = PageState::new(cfg, ticket, format!("http://127.0.0.1:{port}"), &mut login);
-    for stream in listener.incoming() {
+    // K6.5: `huba ui` bật trang này thì khai pid của nó; `huba ui` tắt ⟹ trang tự thoát, không để tiến trình mồ côi giữ cổng.
+    // Windows: không có `parent_id` an toàn ⟹ không canh (ghi log để biết).
+    let cha: Option<u32> = std::env::var("HUBA_CHA_PID")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .filter(|_| cfg!(unix));
+    if std::env::var_os("HUBA_CHA_PID").is_some() && cha.is_none() {
+        crate::logging::warn("accounts_parent_watch_off", json!({ "port": port }));
+    }
+    if cha.is_some() {
+        listener.set_nonblocking(true)?;
+    }
+    loop {
+        let stream = if cha.is_some() {
+            match listener.accept() {
+                Ok((s, _)) => {
+                    s.set_nonblocking(false)?;
+                    Ok(s)
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if !cha_con_song(cha, pid_cha()) {
+                        crate::logging::info(
+                            "accounts_parent_gone",
+                            json!({ "port": port, "cha": cha, "pid_cha_moi": pid_cha() }),
+                        );
+                        return Ok(());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    continue;
+                }
+                Err(e) => Err(e),
+            }
+        } else {
+            listener.accept().map(|(s, _)| s)
+        };
         let mut stream = match stream {
             Ok(s) => s,
             Err(e) => {
@@ -1233,7 +1282,6 @@ pub fn serve(cfg: &Config, db: &Db, mo_cua_so: bool) -> Result<()> {
             );
         }
     }
-    Ok(())
 }
 
 /// Bảng cho `huba accounts --print` — cho script và cho một cái nhìn nhanh ở

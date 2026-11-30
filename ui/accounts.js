@@ -18,7 +18,7 @@
     return NF.format(n);
   };
   const POLL_MS = 15000;
-  const A = { acc: null, ses: null, use: null, err: null, fetchedAt: 0, q: '', open: {}, busy: null, kq: null, edit: null, nhap: null };
+  const A = { acc: null, ses: null, use: null, err: null, fetchedAt: 0, q: '', open: {}, busy: null, kq: null, edit: null, nhap: null, trang: null };
 
   // K6.3 khoá / mở khoá — cửa ghi là `accounts::set_locked` (chung với Telegram và `huba accounts`). Hỏi xác nhận trước:
   // khoá ⟹ huba thôi tự chọn / tự mở phiên trên tài khoản ấy. Kết quả nói NGUYÊN VĂN lời máy chủ; lỗi thì không đổi gì trên màn.
@@ -58,6 +58,22 @@
       muc.map((m) => `<option value="${m}"${(A.nhap ? A.nhap.effort : a.effort) === m ? ' selected' : ''}>${m}</option>`).join('') + `</select>` +
       `<div><button type="button" data-ac-luu="${esc(a.name)}"${A.busy ? ' disabled' : ''}>${A.busy === a.name ? 'Đang lưu…' : 'Lưu'}</button> ` +
       `<button type="button" class="link-button" data-ac-huy="1">Huỷ</button></div></div>`;
+  }
+
+  // K6.5 thêm tài khoản · đăng nhập: bật trang `huba accounts` (đã có, đủ luồng) và đưa LIÊN KẾT để bấm — không chép luồng ấy vào đây.
+  // Liên kết thay vì tự mở cửa sổ: mở sau một yêu cầu mạng thì trình duyệt chặn popup.
+  async function moTrang() {
+    if (A.busy) return;
+    A.busy = '(trang)'; A.trang = null; A.kq = null; A.dangVe = true; update(); A.dangVe = false;
+    try {
+      const r = await fetch('/api/accounts-page/open', { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.data && j.data.url) A.trang = j.data.url;
+      else A.kq = { ok: false, msg: j.error || 'Máy chủ huba trả mã ' + r.status };
+    } catch (e) {
+      A.kq = { ok: false, msg: 'Mất kết nối tới huba (' + e.message + ')' };
+    }
+    A.busy = null; A.dangVe = true; update(); A.dangVe = false;
   }
 
   async function doiKhoa(ten, khoa) {
@@ -122,7 +138,8 @@
 
   function shell() {
     return `<div class="page" id="ac-root"><div class="page-top"><div><div class="eyebrow">Tài khoản & model</div><h1>Tài khoản trên máy này</h1>` +
-      `<p>Đọc từ cấu hình huba + sổ của từng CLI, làm mới mỗi ${POLL_MS / 1000} giây. Khoá / mở khoá, sửa model · effort ngay tại đây; thêm tài khoản · đăng nhập: chạy <code>huba accounts</code>.</p></div></div>` +
+      `<p>Đọc từ cấu hình huba + sổ của từng CLI, làm mới mỗi ${POLL_MS / 1000} giây. Khoá / mở khoá, sửa model · effort ngay tại đây.</p></div>` +
+      `<div class="actions"><button type="button" class="link-button" data-ac-mo-trang="1" data-testid="ac-mo-trang">Thêm tài khoản · đăng nhập…</button></div></div>` +
       `<div id="ac-notice"></div><div class="summary-grid" id="ac-sum"></div>` +
       `<div class="card"><div class="toolbar"><label class="sr-only" for="ac-q">Tìm tài khoản</label>` +
       `<input id="ac-q" type="search" placeholder="Tìm theo tên, CLI, model…" autocomplete="off"></div><div id="ac-table" data-testid="ac-table"></div></div></div>`;
@@ -131,7 +148,8 @@
   function update() {
     const d = A.acc && A.acc.data;
     const n = $('#ac-notice');
-    const kq = A.kq ? `<div class="notice ${A.kq.ok ? 'info' : 'error'}" role="status" data-testid="ac-kq" data-ok="${A.kq.ok ? 1 : 0}">${esc(A.kq.msg)}</div>` : '';
+    const trang = A.trang ? `<div class="notice info" role="status" data-testid="ac-trang">Trang quản lý đã bật: <a href="${esc(A.trang)}" target="_blank" rel="noopener noreferrer" data-testid="ac-trang-link">mở trang thêm tài khoản · đăng nhập</a> <small>(vé trong liên kết chỉ dùng MỘT lần; tắt <code>huba ui</code> thì trang ấy cũng tắt)</small></div>` : '';
+    const kq = trang + (A.kq ? `<div class="notice ${A.kq.ok ? 'info' : 'error'}" role="status" data-testid="ac-kq" data-ok="${A.kq.ok ? 1 : 0}">${esc(A.kq.msg)}</div>` : '');
     if (A.err) n.innerHTML = kq + `<div class="notice error" role="alert" data-testid="ac-notice">⚠ ${esc(A.err)}${d ? ' — đang hiện dữ liệu CŨ.' : ''}</div>`;
     else if (A.acc && A.acc.error) n.innerHTML = kq + `<div class="notice error" role="alert" data-testid="ac-notice">⚠ Lần đọc gần nhất lỗi: ${esc(A.acc.error)}.${d ? ' Đang hiện dữ liệu CŨ.' : ''}</div>`;
     else n.innerHTML = kq;
@@ -191,6 +209,8 @@
     if (!timer) { load(); timer = setInterval(() => { if ($('#ac-root')) load(); }, POLL_MS); }
   }
   document.addEventListener('click', (e) => {
+    const mt = e.target.closest && e.target.closest('button[data-ac-mo-trang]');
+    if (mt && $('#ac-root')) { moTrang(); return; }
     const sua = e.target.closest && e.target.closest('button[data-ac-sua]');
     if (sua && !sua.disabled) { A.edit = sua.dataset.acSua; A.kq = null; A.nhap = null; A.dangVe = true; update(); A.dangVe = false; const m = $('#ac-model'); if (m) m.focus(); return; }
     const luu = e.target.closest && e.target.closest('button[data-ac-luu]');

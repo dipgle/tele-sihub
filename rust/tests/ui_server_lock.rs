@@ -267,3 +267,43 @@ fn doi_model_hang_rao_va_tu_choi() {
     assert_eq!(st, 409);
     assert!(v["error"].as_str().unwrap_or("").contains("xhigh"), "{v}");
 }
+
+// ── K6.5 `POST /api/accounts-page/open` — bật trang `huba accounts` (thêm tài khoản · đăng nhập), trả URL có vé ──
+
+#[test]
+fn mo_trang_tai_khoan_tra_url_va_noi_loi() {
+    let (s, _d) = state();
+    s.set_open_page_provider(Box::new(|| Ok("http://127.0.0.1:5555/?t=abc".to_string())));
+    let (st, v) = post(&s, "/api/accounts-page/open", "{}", Some(ORIGIN), JSON);
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["data"]["url"], "http://127.0.0.1:5555/?t=abc");
+    let (st, _) = post(
+        &s,
+        "/api/accounts-page/open",
+        "{}",
+        Some("http://evil.test"),
+        JSON,
+    );
+    assert_eq!(
+        st, 403,
+        "Origin lạ phải bị chặn — nút này BẬT một tiến trình"
+    );
+    s.set_open_page_provider(Box::new(|| Err("không thấy URL sau 15 giây".to_string())));
+    let (st, v) = post(&s, "/api/accounts-page/open", "{}", Some(ORIGIN), JSON);
+    assert_eq!(st, 502);
+    assert!(v["error"].as_str().unwrap_or("").contains("15 giây"), "{v}");
+}
+
+#[test]
+fn cha_mat_thi_trang_tai_khoan_tu_thoat() {
+    use huba::accounts_page::cha_con_song;
+    assert!(
+        cha_con_song(None, 1),
+        "không khai cha ⟹ không canh (chạy tay từ terminal)"
+    );
+    assert!(cha_con_song(Some(4242), 4242));
+    assert!(
+        !cha_con_song(Some(4242), 1),
+        "cha mất ⟹ bị nhận nuôi ⟹ phải thoát"
+    );
+}

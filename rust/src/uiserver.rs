@@ -68,6 +68,9 @@ pub type ModelFn = Box<
         + Sync,
 >;
 
+/// Cửa bật trang `huba accounts` (K6.5): trả URL có vé một lần, hoặc lời lỗi.
+pub type OpenPageFn = Box<dyn Fn() -> Result<String, String> + Send + Sync>;
+
 pub type SendFn = Box<dyn Fn(&serde_json::Value, &str) -> crate::ui_send::SendResult + Send + Sync>;
 
 /// Số kết quả gửi gần nhất được nhớ theo `client_id` (để bấm lặp/mạng retry không gõ hai lần). Trần cố định: bộ nhớ không phình.
@@ -94,6 +97,7 @@ pub struct UiState {
     send_fn: RwLock<Option<SendFn>>,
     lock_fn: RwLock<Option<LockFn>>,
     model_fn: RwLock<Option<ModelFn>>,
+    open_page_fn: RwLock<Option<OpenPageFn>>,
     sends: std::sync::Mutex<SendBook>,
 }
 
@@ -134,6 +138,7 @@ impl UiState {
             send_fn: RwLock::new(None),
             lock_fn: RwLock::new(None),
             model_fn: RwLock::new(None),
+            open_page_fn: RwLock::new(None),
             sends: std::sync::Mutex::new(SendBook::default()),
         })
     }
@@ -141,6 +146,11 @@ impl UiState {
     /// Gắn cửa khoá/mở khoá tài khoản (mã chạy thật gắn `accounts::set_locked`, `via = "ui"`; test gắn bản giả).
     pub fn set_lock_provider(&self, f: LockFn) {
         *self.lock_fn.write().unwrap_or_else(|e| e.into_inner()) = Some(f);
+    }
+
+    /// Gắn cửa bật trang `huba accounts` (mã chạy thật: [`bat_trang_tai_khoan`]; test gắn bản giả).
+    pub fn set_open_page_provider(&self, f: OpenPageFn) {
+        *self.open_page_fn.write().unwrap_or_else(|e| e.into_inner()) = Some(f);
     }
 
     /// Gắn cửa đổi model/effort (mã chạy thật gắn `accounts::doi_model_effort`, `via = "ui"`; test gắn bản giả).
@@ -391,6 +401,22 @@ fn route(state: &UiState, req: &Req) -> Resp {
                 .and_then(|r| r.strip_suffix("/lock"))
             {
                 return lock_route(state, ten, req);
+            }
+            if path == "/api/accounts-page/open" {
+                let guard = state.open_page_fn.read().unwrap_or_else(|e| e.into_inner());
+                let Some(f) = guard.as_ref() else {
+                    return err_json(503, "chưa cấu hình cửa mở trang tài khoản");
+                };
+                return match f() {
+                    Ok(url) => json_resp(200, serde_json::json!({"data": {"url": url}})),
+                    Err(e) => {
+                        crate::logging::warn(
+                            "ui_accounts_page_open_failed",
+                            serde_json::json!({"err": e}),
+                        );
+                        err_json(502, &e)
+                    }
+                };
             }
             if let Some(ten) = path
                 .strip_prefix("/api/accounts/")
@@ -887,6 +913,70 @@ pub fn spawn_usage_refresher<F>(
     });
 }
 
+/// Bật `huba accounts --no-open` làm tiến trình CON (K6.5) và trả URL có vé nó in ra. Mỗi lúc MỘT trang: bấm lại ⟹ dừng trang
+/// cũ (vé cũ đã dùng hoặc bỏ). Khai `HUBA_CHA_PID` ⟹ `huba ui` tắt thì trang tự thoát (`accounts_page::cha_con_song`), không
+/// mồ côi giữ cổng. Không thấy URL sau 15 giây ⟹ dừng con + lỗi (không để tiến trình treo mà màn tưởng đã mở).
+pub fn bat_trang_tai_khoan(
+    cfg: &crate::config::Config,
+    con: &std::sync::Mutex<Option<std::process::Child>>,
+) -> Result<String, String> {
+    use std::io::BufRead;
+    let mut g = con.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(mut cu) = g.take() {
+        let _ = cu.kill();
+        let _ = cu.wait();
+    }
+    let exe =
+        std::env::current_exe().map_err(|e| format!("không biết đường chạy của huba: {e}"))?;
+    let mut child = std::process::Command::new(exe)
+        .args(["accounts", "--no-open"])
+        .env("HUB_CONFIG", &cfg.config_file)
+        .env("HUBA_CHA_PID", std::process::id().to_string())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("không bật được `huba accounts`: {e}"))?;
+    let Some(out) = child.stdout.take() else {
+        let _ = child.kill();
+        return Err("không đọc được đầu ra của `huba accounts`".into());
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    // Rút HẾT đầu ra tới khi con thoát: thôi đọc sau dòng URL thì ống đầy/đóng ⟹ `println!` của con gặp EPIPE và nó chết.
+    std::thread::spawn(move || {
+        let mut da_gui = false;
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            if da_gui {
+                continue;
+            }
+            if let Some(i) = line.find("http://127.0.0.1:") {
+                let url: String = line[i..]
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                let _ = tx.send(url);
+                da_gui = true;
+            }
+        }
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(15)) {
+        Ok(url) if url.contains("?t=") => {
+            crate::logging::info(
+                "ui_accounts_page_opened",
+                serde_json::json!({"pid": child.id()}),
+            );
+            *g = Some(child);
+            Ok(url)
+        }
+        _ => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err("`huba accounts` không in URL sau 15 giây — đã dừng nó".into())
+        }
+    }
+}
+
 /// Cấu hình HIỆN TẠI trên đĩa. 🔴 Đo 30/11: `huba ui` từng chụp cấu hình MỘT lần lúc khởi động ⟹ khoá/thêm tài khoản bằng
 /// `huba accounts` hay Telegram không hiện trên màn tới khi chạy lại `huba ui` (hubd thì nạp lại theo mtime). Mỗi lượt làm
 /// mới đọc lại; tệp hỏng giữa chừng ⟹ lỗi (bản đệm GIỮ số cũ và nói lỗi), không lẳng lặng dùng bản chụp.
@@ -1028,6 +1118,12 @@ pub fn serve(cfg: crate::config::Config, ui_dir: PathBuf, open: bool) -> anyhow:
             crate::accounts::set_locked(&hien_tai, ten, khoa, "ui").map_err(|e| e.to_string())?;
         // Đọc lại SAU khi ghi: màn thấy đúng trạng thái tệp, không phải điều mình vừa định ghi.
         Ok((msg, produce_accounts(&cfg_khoa).ok()))
+    }));
+    let cfg_trang = cfg.clone();
+    let con_trang = std::sync::Mutex::new(None);
+    state.set_open_page_provider(Box::new(move || {
+        let hien_tai = cfg_hien_tai(&cfg_trang)?;
+        bat_trang_tai_khoan(&hien_tai, &con_trang)
     }));
     let cfg_model = cfg.clone();
     state.set_model_provider(Box::new(move |ten, model, effort| {
