@@ -182,3 +182,88 @@ fn chua_gan_cua_ghi_thi_503_khong_gia_vo_thanh_cong() {
     );
     assert!(st == 503, "{st}");
 }
+
+// ── K6.4 `POST /api/accounts/<tên>/model` {model: chuỗi|null, effort: chuỗi|null} ──
+
+type GoiModel = Arc<Mutex<Vec<(String, Option<String>, Option<String>)>>>;
+
+fn gan_model(s: &UiState, ket_qua: Result<String, String>) -> GoiModel {
+    let log: GoiModel = Arc::new(Mutex::new(Vec::new()));
+    let l2 = Arc::clone(&log);
+    s.set_model_provider(Box::new(move |ten, model, effort| {
+        l2.lock()
+            .unwrap()
+            .push((ten.to_string(), model.clone(), effort.clone()));
+        ket_qua.clone().map(|m| {
+            (
+                m,
+                Some(json!({"accounts":[{"name": ten, "model": model, "effort": effort}]})),
+            )
+        })
+    }));
+    log
+}
+
+#[test]
+fn doi_model_goi_cua_ghi_mot_lan_null_la_mac_dinh() {
+    let (s, _d) = state();
+    let log = gan_model(&s, Ok("acc3: model m · effort high".into()));
+    let (st, v) = post(
+        &s,
+        "/api/accounts/acc3/model",
+        r#"{"model":"m","effort":"high"}"#,
+        Some(ORIGIN),
+        JSON,
+    );
+    assert_eq!(st, 200, "{v}");
+    let (st, _) = post(
+        &s,
+        "/api/accounts/acc3/model",
+        r#"{"model":null}"#,
+        Some(ORIGIN),
+        JSON,
+    );
+    assert_eq!(st, 200);
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec![
+            (
+                "acc3".to_string(),
+                Some("m".to_string()),
+                Some("high".to_string())
+            ),
+            ("acc3".to_string(), None, None)
+        ]
+    );
+}
+
+#[test]
+fn doi_model_hang_rao_va_tu_choi() {
+    let (s, _d) = state();
+    let log = gan_model(
+        &s,
+        Err("mức 'x' không có — chọn một trong: low · medium · high · xhigh · max".into()),
+    );
+    for (b, o, want) in [
+        (r#"{"model":"m"}"#, Some("http://evil.test"), 403),
+        (r#"{"model":5}"#, Some(ORIGIN), 400),
+        (r#"{"effort":true}"#, Some(ORIGIN), 400),
+        ("khong-phai-json", Some(ORIGIN), 400),
+    ] {
+        let (st, _) = post(&s, "/api/accounts/acc3/model", b, o, JSON);
+        assert_eq!(st, want, "{b} {o:?}");
+    }
+    assert!(
+        log.lock().unwrap().is_empty(),
+        "hàng rào phải chặn trước cửa ghi"
+    );
+    let (st, v) = post(
+        &s,
+        "/api/accounts/acc3/model",
+        r#"{"effort":"x"}"#,
+        Some(ORIGIN),
+        JSON,
+    );
+    assert_eq!(st, 409);
+    assert!(v["error"].as_str().unwrap_or("").contains("xhigh"), "{v}");
+}

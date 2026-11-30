@@ -57,6 +57,17 @@ const STREAM_MAX: usize = 300;
 pub type LockFn =
     Box<dyn Fn(&str, bool) -> Result<(String, Option<serde_json::Value>), String> + Send + Sync>;
 
+/// Cửa đổi model/effort (K6.4): (tên, model, effort) — `None` = mặc định của CLI.
+pub type ModelFn = Box<
+    dyn Fn(
+            &str,
+            Option<String>,
+            Option<String>,
+        ) -> Result<(String, Option<serde_json::Value>), String>
+        + Send
+        + Sync,
+>;
+
 pub type SendFn = Box<dyn Fn(&serde_json::Value, &str) -> crate::ui_send::SendResult + Send + Sync>;
 
 /// Số kết quả gửi gần nhất được nhớ theo `client_id` (để bấm lặp/mạng retry không gõ hai lần). Trần cố định: bộ nhớ không phình.
@@ -82,6 +93,7 @@ pub struct UiState {
     stream_fn: RwLock<Option<StreamFn>>,
     send_fn: RwLock<Option<SendFn>>,
     lock_fn: RwLock<Option<LockFn>>,
+    model_fn: RwLock<Option<ModelFn>>,
     sends: std::sync::Mutex<SendBook>,
 }
 
@@ -121,6 +133,7 @@ impl UiState {
             stream_fn: RwLock::new(None),
             send_fn: RwLock::new(None),
             lock_fn: RwLock::new(None),
+            model_fn: RwLock::new(None),
             sends: std::sync::Mutex::new(SendBook::default()),
         })
     }
@@ -128,6 +141,11 @@ impl UiState {
     /// Gắn cửa khoá/mở khoá tài khoản (mã chạy thật gắn `accounts::set_locked`, `via = "ui"`; test gắn bản giả).
     pub fn set_lock_provider(&self, f: LockFn) {
         *self.lock_fn.write().unwrap_or_else(|e| e.into_inner()) = Some(f);
+    }
+
+    /// Gắn cửa đổi model/effort (mã chạy thật gắn `accounts::doi_model_effort`, `via = "ui"`; test gắn bản giả).
+    pub fn set_model_provider(&self, f: ModelFn) {
+        *self.model_fn.write().unwrap_or_else(|e| e.into_inner()) = Some(f);
     }
 
     /// Gắn nhà cung cấp việc gửi tin (mã chạy thật gắn `ui_send::send`; test gắn bản giả).
@@ -374,6 +392,12 @@ fn route(state: &UiState, req: &Req) -> Resp {
             {
                 return lock_route(state, ten, req);
             }
+            if let Some(ten) = path
+                .strip_prefix("/api/accounts/")
+                .and_then(|r| r.strip_suffix("/model"))
+            {
+                return model_route(state, ten, req);
+            }
         }
         return text(405, "Không có thao tác ghi này");
     }
@@ -437,14 +461,15 @@ fn err_json(status: u16, msg: &str) -> Resp {
 /// Mọi kết cục tới được nhà cung cấp đều trả 200 kèm `result` để trang hiển thị; chỉ lỗi đầu vào/hàng rào mới là mã khác.
 /// `POST /api/accounts/<tên>/lock` thân `{"locked": bool}` (K6.3). Hàng rào chạy TRƯỚC cửa ghi; cửa ghi từ chối ⟹ 409 kèm
 /// lời nguyên văn; thành công ⟹ thay bản đệm tài khoản NGAY (không đợi lượt làm mới 15 giây).
-fn lock_route(state: &UiState, raw: &str, req: &Req) -> Resp {
+/// Hàng rào chung của các cửa GHI tài khoản: tên hợp lệ + thân JSON. `Err` là câu trả lời (400/415) — gọi trước cửa ghi.
+fn acc_body(raw: &str, req: &Req) -> Result<(String, serde_json::Value), Resp> {
     let ten = percent_decode(raw);
     let ten_ok = (1..=64).contains(&ten.len())
         && ten
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     if !ten_ok {
-        return err_json(400, "tên tài khoản không hợp lệ");
+        return Err(err_json(400, "tên tài khoản không hợp lệ"));
     }
     let is_json = req
         .headers
@@ -458,10 +483,78 @@ fn lock_route(state: &UiState, raw: &str, req: &Req) -> Resp {
         })
         .unwrap_or(false);
     if !is_json {
-        return err_json(415, "Chỉ nhận application/json");
+        return Err(err_json(415, "Chỉ nhận application/json"));
     }
     let Ok(body) = serde_json::from_slice::<serde_json::Value>(&req.body) else {
-        return err_json(400, "Thân không phải JSON");
+        return Err(err_json(400, "Thân không phải JSON"));
+    };
+    Ok((ten, body))
+}
+
+/// Kết quả của một cửa ghi tài khoản ⟹ câu trả lời; thành công thì thay bản đệm tài khoản NGAY.
+fn acc_ket_qua(
+    state: &UiState,
+    ten: &str,
+    su_kien: &str,
+    r: Result<(String, Option<serde_json::Value>), String>,
+) -> Resp {
+    match r {
+        Ok((msg, moi)) => {
+            if let Some(v) = moi {
+                state.put_accounts(Ok(v), now_ms());
+            }
+            json_resp(
+                200,
+                serde_json::json!({"data": {"message": msg, "account": ten}}),
+            )
+        }
+        Err(e) => {
+            crate::logging::warn(su_kien, serde_json::json!({"account": ten, "err": e}));
+            err_json(409, &e)
+        }
+    }
+}
+
+/// `POST /api/accounts/<tên>/model` thân `{"model": chuỗi|null, "effort": chuỗi|null}` (K6.4). Thiếu trường = null.
+fn model_route(state: &UiState, raw: &str, req: &Req) -> Resp {
+    let (ten, body) = match acc_body(raw, req) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let chuoi = |k: &str| -> Result<Option<String>, Resp> {
+        match body.get(k) {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
+            Some(_) => Err(err_json(
+                400,
+                &format!("trường {k} phải là chuỗi hoặc null"),
+            )),
+        }
+    };
+    let model = match chuoi("model") {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let effort = match chuoi("effort") {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let guard = state.model_fn.read().unwrap_or_else(|e| e.into_inner());
+    let Some(f) = guard.as_ref() else {
+        return err_json(503, "chưa cấu hình cửa đổi model");
+    };
+    acc_ket_qua(
+        state,
+        &ten,
+        "ui_account_model_refused",
+        f(&ten, model, effort),
+    )
+}
+
+fn lock_route(state: &UiState, raw: &str, req: &Req) -> Resp {
+    let (ten, body) = match acc_body(raw, req) {
+        Ok(x) => x,
+        Err(r) => return r,
     };
     let Some(khoa) = body.get("locked").and_then(|v| v.as_bool()) else {
         return err_json(400, "thiếu trường locked (true/false)");
@@ -470,24 +563,7 @@ fn lock_route(state: &UiState, raw: &str, req: &Req) -> Resp {
     let Some(f) = guard.as_ref() else {
         return err_json(503, "chưa cấu hình cửa khoá tài khoản");
     };
-    match f(&ten, khoa) {
-        Ok((msg, moi)) => {
-            if let Some(v) = moi {
-                state.put_accounts(Ok(v), now_ms());
-            }
-            json_resp(
-                200,
-                serde_json::json!({"data": {"message": msg, "account": ten, "locked": khoa}}),
-            )
-        }
-        Err(e) => {
-            crate::logging::warn(
-                "ui_account_lock_refused",
-                serde_json::json!({"account": ten, "locked": khoa, "err": e}),
-            );
-            err_json(409, &e)
-        }
-    }
+    acc_ket_qua(state, &ten, "ui_account_lock_refused", f(&ten, khoa))
 }
 
 fn send_route(state: &UiState, raw_id: &str, req: &Req) -> Resp {
@@ -952,6 +1028,18 @@ pub fn serve(cfg: crate::config::Config, ui_dir: PathBuf, open: bool) -> anyhow:
             crate::accounts::set_locked(&hien_tai, ten, khoa, "ui").map_err(|e| e.to_string())?;
         // Đọc lại SAU khi ghi: màn thấy đúng trạng thái tệp, không phải điều mình vừa định ghi.
         Ok((msg, produce_accounts(&cfg_khoa).ok()))
+    }));
+    let cfg_model = cfg.clone();
+    state.set_model_provider(Box::new(move |ten, model, effort| {
+        let hien_tai = cfg_hien_tai(&cfg_model)?;
+        let msg = crate::accounts::doi_model_effort(
+            &hien_tai,
+            ten,
+            model.as_deref(),
+            effort.as_deref(),
+            "ui",
+        )?;
+        Ok((msg, produce_accounts(&cfg_model).ok()))
     }));
     let cfg_acc = cfg.clone();
     let st_acc = std::sync::Arc::clone(&state);
