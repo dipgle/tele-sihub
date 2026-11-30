@@ -154,6 +154,8 @@
   const tip = { trigger: 'axis', valueFormatter: (v) => (v == null ? 'chưa có usage' : fmt(v)) };
 
   function drawCharts(ks) {
+    const hep = window.innerWidth < 700;
+    R.hep = hep;
     const days = dayAxis(ks);
     const byDay = new Map(groupBy(ks, (k) => k.ngay));
     const at = (d, f) => (byDay.has(d) ? byDay.get(d)[f] : null); // ngày trống ⟹ null (khoảng trống), không 0
@@ -161,8 +163,9 @@
     const foot = (id, s) => { const e = document.getElementById(id + '-foot'); if (e) e.textContent = s; };
     let c = chartOf('rp-c-ngay');
     if (c) c.setOption({
-      color: COLORS, tooltip: tip, legend: { bottom: 0 }, grid: { left: 56, right: 12, top: 12, bottom: 48 },
-      xAxis: { type: 'category', data: days }, yAxis: { type: 'value', axisLabel: axisFmt },
+      // Chú thích ở TRÊN + trục tự ẩn nhãn chồng: ở 390 px chú thích dưới từng đè lên nhãn ngày (nghiệm thu bằng mắt 30/11).
+      color: COLORS, tooltip: tip, legend: { top: 0 }, grid: { left: 56, right: 12, top: hep ? 56 : 36, bottom: 28 },
+      xAxis: { type: 'category', data: days, axisLabel: { hideOverlap: true } }, yAxis: { type: 'value', axisLabel: axisFmt },
       series: [['Đọc cache', 'cache_read'], ['Ghi cache', 'cache_write'], ['Input chưa cache', 'input'], ['Output', 'output']]
         .map(([n, f]) => ({ name: n, type: 'bar', stack: 't', data: days.map((d) => at(d, f)) })),
     }, true);
@@ -180,14 +183,15 @@
     c = chartOf('rp-c-input');
     if (c) c.setOption({
       color: COLORS, tooltip: { trigger: 'item', valueFormatter: fmt }, legend: { bottom: 0 },
-      series: [{ type: 'pie', radius: ['45%', '70%'], center: ['50%', '45%'], label: { formatter: (p) => p.name + '\n' + p.percent + ' %' },
+      // Màn hẹp: bỏ nhãn quanh vòng (từng chồng lên nhau + lên chú thích ở 390 px) — chú thích + tooltip đủ nói.
+      series: [{ type: 'pie', radius: ['45%', '70%'], center: ['50%', '45%'], label: hep ? { show: false } : { formatter: (p) => p.name + '\n' + p.percent + ' %' },
         data: empty ? [] : [{ name: 'Đọc cache', value: t.cache_read }, { name: 'Ghi cache', value: t.cache_write }, { name: 'Input chưa cache', value: t.input }] }],
     }, true);
     foot('rp-c-input', empty ? 'Chưa có usage.' : `Input tổng ${fmt(t.inTong)} token.`);
     c = chartOf('rp-c-cache');
     if (c) c.setOption({
       color: COLORS, tooltip: { trigger: 'axis', valueFormatter: (v) => (v == null ? 'chưa có usage' : v.toFixed(1) + ' %') },
-      grid: { left: 48, right: 12, top: 12, bottom: 28 }, xAxis: { type: 'category', data: days },
+      grid: { left: 48, right: 12, top: 12, bottom: 28 }, xAxis: { type: 'category', data: days, axisLabel: { hideOverlap: true } },
       yAxis: { type: 'value', min: 0, max: 100, axisLabel: { formatter: '{value} %' } },
       series: [{ type: 'line', name: 'Tỷ lệ đọc cache', connectNulls: false, data: days.map((d) => {
         const v = byDay.get(d); return v && v.inTong > 0 ? +(100 * v.cache_read / v.inTong).toFixed(2) : null;
@@ -335,7 +339,11 @@
     R.page += b.dataset.rp === 'next' ? 1 : -1;
     $('#rp-table').innerHTML = tableHtml(R.rows || []);
   });
-  window.addEventListener('resize', () => Object.values(R.charts).forEach((c) => c.resize()));
+  window.addEventListener('resize', () => {
+    const hep = window.innerWidth < 700;
+    if (hep !== R.hep && $('#rp-root') && data()) { R.hep = hep; update(); } // qua ngưỡng: vẽ lại cấu hình (nhãn/chú thích), không chỉ co giãn
+    Object.values(R.charts).forEach((c) => c.resize());
+  });
 
   window.HubaReports = { mount };
 })();
