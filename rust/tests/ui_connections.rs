@@ -6,9 +6,7 @@
 use std::collections::BTreeMap;
 
 use huba::localserver::Req;
-use huba::ui_connections::{
-    bien_trong_environ, do_pid_that, hubd_tu_khoa, khoi_mcp, khoi_telegram, Khoa, Song,
-};
+use huba::ui_connections::{bien_trong_environ, hubd_tu_khoa, khoi_mcp, khoi_telegram, Khoa, Song};
 use huba::uiserver::{handle, UiState, COOKIE};
 use serde_json::{json, Value};
 
@@ -96,6 +94,8 @@ fn do_pid_hong_la_chua_do_khong_doan_song_hay_chet() {
 #[cfg(unix)]
 #[test]
 fn hoi_he_dieu_hanh_that_ve_pid_song_va_pid_chet() {
+    // Nhập TẠI CHỖ: ca này chỉ có trên unix, nhập ở đầu tệp thì bản dựng Windows báo «unused import» (gate 30/11 WIN_EXIT=101).
+    use huba::ui_connections::do_pid_that;
     match do_pid_that(std::process::id()) {
         Song::Song(ten) => assert!(!ten.is_empty(), "tiến trình test đang sống phải có tên"),
         khac => panic!("pid của chính tiến trình này phải SỐNG, được {khac:?}"),
