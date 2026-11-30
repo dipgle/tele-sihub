@@ -151,12 +151,46 @@ Thứ tự: ĐỌC trước, GHI sau; ghi dùng lại đúng hàm của `account
 | ✅ K6.2 | Màn «Tài khoản & model» (`ui/accounts.js`): bảng STT/tìm, chẩn đoán đạt/tổng + mục hỏng, hạn mức tuần/5 giờ đọc kèm TUỔI («cũ» khi tuổi > thời gian còn tới lúc đặt lại; không có mốc ⟹ xét theo độ dài cửa sổ), phiên đang chạy, token 7 ngày | `ui-test/e2e-tai-khoan.mjs` Chromium+WebKit 32/32: số tài khoản/khoá/tên = đọc độc lập `huba.config.json` (10/8), phiên/acc = `/api/sessions` (7 phiên thật); lộ + sửa 3 lỗi: so «0=0» khi chưa đọc phiên (phép đo mù), 5 giờ không mốc không gắn «cũ», bảng tràn khung; cấy lỗi ⟹ đỏ cả hai chiều | 🅷 |
 | ✅ K6.3 | Khoá / mở khoá từ giao diện: `POST /api/accounts/<tên>/lock` (Origin + cookie + JSON + tên hợp lệ, chặn TRƯỚC cửa ghi) gọi đúng `accounts::set_locked` (`via="ui"`), hỏi xác nhận, nói nguyên văn lời cửa ghi, thay bản đệm ngay. Kèm sửa: `huba ui` đọc lại cấu hình MỖI lượt (trước chụp lúc khởi động) | `tests/ui_server_lock` 4/4 (cấy bỏ kiểm tên ⟹ đỏ) · `tests/ui_accounts` đọc-lại (cấy bản chụp ⟹ đỏ) · `ui-test/e2e-khoa.mjs` 13/13 trên BẢN SAO cấu hình: huỷ ⟹ không đổi; khoá ⟹ đúng một trường; mở ⟹ như cũ; SHA-256 cấu hình thật trước = sau | 🅷 |
 | ✅ K6.4 | Sửa model / effort trong hàng: `POST /api/accounts/<tên>/model` ⟹ `accounts::doi_model_effort` (ô trống = mặc định CLI; effort theo bộ mức của CLI; model không khoảng trắng) ⟹ `accounts::luu_hang` (tách từ trang `huba accounts`, trang ấy gọi lại): cấu hình trước, `settings.json` sau. Biểu mẫu giữ chữ qua nhịp làm mới và khi bị từ chối | `tests/accounts_model` 4/4 · `ui_server_lock` 6/6 (cấy ⟹ đỏ) · `accounts_page` 16/16 · `ui-test/e2e-model.mjs` 15/15 trên BẢN SAO cấu hình + `config_dir` tạm; SHA-256 cấu hình + 9 settings.json THẬT trước = sau; lộ + sửa: nháp bị mất khi máy chủ từ chối | 🅷 |
-| K6.5 | Nút «Thêm tài khoản · đăng nhập…»: `POST /api/accounts-page/open` bật `huba accounts --no-open` làm con (`HUBA_CHA_PID`, mỗi lúc một trang), trả liên kết có vé; `accounts_page` canh cha (`parent_id`) ⟹ `huba ui` tắt thì tự thoát | MÃ XONG @commit này: `ui_server_lock` 8/8 · `accounts_page` 16/16 · clippy 0 · `ui-test/e2e-trang.mjs` 4/4 (T4 giết huba ui ⟹ trang con đóng ≤ 3 s). CHƯA: đối chứng ngược T4 (cấy `cha_con_song` ⟹ true ⟹ T4 phải ĐỎ) · gate trọn · 🅲 đăng nhập thật | 🅷 + 🅲 |
+| ✅ K6.5 | Nút «Thêm tài khoản · đăng nhập…»: `POST /api/accounts-page/open` bật `huba accounts --no-open` làm con (`HUBA_CHA_PID`, mỗi lúc một trang), trả liên kết có vé; `accounts_page` canh cha (`parent_id`) ⟹ `huba ui` tắt thì tự thoát | `ui_server_lock` 8/8 · `accounts_page` 16/16 · `ui-test/e2e-trang.mjs` 4/4 (T4 giết huba ui ⟹ trang con đóng ≤ 3 s) · đối chứng ngược 30/11: cấy `cha_con_song` ⟹ luôn `true` ⟹ đúng T4 ĐỎ («cổng VẪN MỞ», 3 ca kia đạt), khôi phục ⟹ 4/4 (`.tmp/doi-chung-k65-t4-{cay,lanh}.log`) · gate trọn @7a53e07 GATE_EXIT=0 273/273 (`.tmp/gate-k65.log`). CÒN 🅲: đăng nhập thật một tài khoản qua trang ấy (cần mắt/tay) | 🅷 + 🅲 |
 
-## K7+ — chưa bóc nhỏ (bóc khi tới, mỗi khối một lượt)
-Kết nối/wizard
-Telegram (không restart, không poll đôi) · Dự án (chọn thư mục native) · Hoạt động · Cài đặt (có revision) · Đóng gói `.deb` +
-Windows + Mac (cần SDK, xem `huba/.tmp` ghi chú zigbuild) · E2E bằng UI thật trên WebView thật (Playwright không lái được WebKitGTK ⟹ phải dùng WebDriver hoặc người nhìn — chưa đo).
+## K7 — Hoạt động · Dự án · Kết nối · Cài đặt (thiết kế §3; bóc 30/11 trên `ui/k5-token@7a53e07`)
+Thứ tự như K6: ĐỌC trước, GHI sau; ghi dùng lại đúng hàm đã có (không chép luật); bí mật không ra JSON (luật 4); màn nào cũng có
+rỗng / lỗi-giữ-bản-cũ / mốc «đọc lúc». Hoạt động đi trước vì chỉ đọc và dữ liệu đã có sẵn.
+
+**Đo trước (30/11, đọc mã — chưa chạy gì):**
+- Hoạt động: nguồn đã có = bảng `runs` (`db.rs:35`, đọc bằng `Db::last_runs` `db.rs:490`) · `tin_den` (`tin_den.rs:110`: loại · chữ · bước · mốc nhận) ·
+  `cmd_log` (`db.rs:72`, chỉ TÊN route) · `logs/huba.log` dạng JSON từng dòng — bản cài đang **105 MB** ⟹ chỉ đọc ĐUÔI, không quét cả tệp.
+  CHƯA có: actor/nguồn/đích thống nhất như thiết kế — chỉ vài sự kiện mang `via` (`pipeline::set_config_field` `pipeline.rs:20444` ghi cứng `"chat"`).
+  Thăm dò bản cài 30/11 (chỉ đọc): 1 MiB cuối = 4.097 dòng ≈ 4,3 giờ, 0 dòng hỏng, 1.062 warn + 1 error — nhưng 868 dòng là HAI câu lặp
+  (`claude_books_missing` 512 · `so_viec_redis_hong` 356) ⟹ API phải GOM theo tên sự kiện (số lần · lần đầu · lần cuối · dòng gần nhất), không
+  trả nghìn hàng giống nhau. `runs` 18.675 dòng toàn `cycle`, 124 lượt hỏng ⟹ chỉ đưa lượt hỏng + tổng. `tin_den` 1.322 dòng / 7 ngày.
+- Dự án: `pipeline::known_projects` (`pipeline.rs:188`) trên `config::project_bases` (`config.rs:1007`). `ProjectCfg` chỉ có `note`
+  (`config.rs:251`) ⟹ «mặc định tài khoản/model theo dự án» CHƯA có chỗ lưu.
+- Kết nối: hubd sống hay không = `data/hubd.lock` (`bin/hubad.rs:303`; hàm đọc khoá đang private) · Telegram: `telegram::health`
+  (`telegram.rs:2036`, gọi `getMe`, không đẻ tin) · mốc NHẬN gần nhất = `tin_den.nhan_luc` · MCP: `HUBA_MCP_PROJECT_AGENT` (`accounts.rs:616`).
+- Cài đặt: sửa một trường = `pipeline::set_config_field` (kiểu của giá trị HIỆN CÓ quyết định cách đọc chữ) · liệt kê trường + mặc định =
+  `commands::huong_dan_set` (`commands.rs:642`). Cấu hình thật có 18 khoá cấp một. CHƯA có: số revision; bảng «trường nào áp dụng ngay / cần khởi động lại».
+
+| # | Việc | Xong khi | Ai |
+|---|---|---|---|
+| K7.1 | `GET /api/activity` (chỉ đọc, làm mới 15 s, lỗi giữ bản cũ): ba khối `runs` hỏng + `tin_den` gần nhất + ĐUÔI `huba.log` (≤ 1 MiB cuối, dòng đầu bị cắt dở thì bỏ; warn/error GOM theo tên sự kiện, sự kiện đổi cấu hình/khoá tài khoản giữ từng dòng). Mỗi dòng: nguồn · mốc · mức · tên sự kiện · chữ. Dòng hỏng thì ĐẾM, không nuốt; khung đọc từ mốc nào nói rõ | `tests/ui_activity` RED trước: tệp lớn hơn khung ⟹ không đọc quá khung · dòng hỏng ⟹ bộ đếm tăng (không thành «0 hoạt động») · thiếu tệp log ⟹ «chưa đo», khác «rỗng». Thật: số dòng warn+error = đếm độc lập bằng Python trên cùng khung | 🅷 |
+| K7.2 | Màn «Hoạt động» (`ui/activity.js`): bảng STT · thời gian · nguồn · mức · sự kiện · chi tiết; lọc nguồn/mức, tìm trên TOÀN tập, phân trang, mở chi tiết một dòng | e2e Chromium+WebKit trên máy chủ + log THẬT: số hàng = API · lọc «lỗi» = đếm độc lập · chuỗi `<script>` trong log hiện thành chữ · cấy lỗi ⟹ đỏ · ảnh đã xem | 🅷 |
+| K7.3 | Nút «Xuất chẩn đoán»: tệp JSON từ tập ĐANG lọc (tạo ở trình duyệt, như CSV của K5.5) | tệp có đúng N dòng đang lọc · không chứa GIÁ TRỊ nào của `huba.env` (so từng giá trị thật, chỉ in TÊN) | 🅷 |
+| K7.4 | `GET /api/projects` (chỉ đọc): `known_projects` + đường thật + thuộc gốc nào + có `CLAUDE.md` không; số phiên đang chạy và token 7 ngày ghép ở giao diện từ `/api/sessions` · `/api/usage` | `tests/ui_projects` RED trước (thư mục giả: dự án thật lên · `logs`/`.an` không lên). Thật: danh sách = bộ đếm Python độc lập cùng luật `looks_like_project` | 🅷 |
+| K7.5 | Màn «Dự án»: bảng STT/tìm/phân trang, bấm số phiên ⟹ sang màn Phiên đã lọc đúng dự án; ghi rõ «mặc định tài khoản/model theo dự án: chưa có» | e2e: số hàng = API · bấm ⟹ màn Phiên lọc đúng · ảnh đã xem | 🅷 |
+| K7.6 | ⛔ Mặc định tài khoản/model theo dự án + chọn thư mục native: phải thêm trường vào `ProjectCfg` và đổi cách `/new` chọn tài khoản | chờ chủ máy chốt: có cần không; `/new -s <dự án>` không kèm `-a` thì theo mặc định dự án hay theo bảng xếp hạng hạn mức như hiện nay | 🅲 |
+| K7.7 | `GET /api/connections` (chỉ đọc, KHÔNG tự gọi mạng): hubd sống? (khoá pid + pid còn sống) · Telegram: bật/tắt, TÊN biến env có/thiếu, mốc nhận gần nhất, số tin chưa khép · MCP project-agent có/thiếu tệp | `tests/ui_connections` RED trước: khoá trỏ pid đã chết ⟹ «không chạy» · thiếu token ⟹ nói TÊN biến · không đọc được khoá ⟹ «chưa đo» · cấy rò giá trị bí mật ⟹ đỏ | 🅷 |
+| K7.8 | Nút «Kiểm kết nối Telegram»: `POST /api/connections/telegram/check` ⟹ `telegram::health` — chỉ khi chủ máy bấm | test máy chủ: thiếu cookie/Origin ⟹ từ chối, không gọi. Thật: tên bot trên màn = tên `huba doctor` in ra | 🅷 |
+| K7.9 | Màn «Kết nối»: ba thẻ Desktop nội bộ · Telegram · MCP, mỗi chiều nhận/gửi có mốc + chữ + icon; kênh chưa có adapter ⟹ «chưa hỗ trợ»; lỗi nào chưa đo được thì nói «chưa đo», không gộp | e2e: tắt-bật theo dữ liệu API (hubd sống/chết bằng khoá giả trên BẢN SAO thư mục dữ liệu) · ảnh đã xem | 🅷 |
+| K7.10 | ⛔ Wizard Telegram trong `huba ui` (nhập token · xác minh chat · áp dụng không khởi động lại, không poll đôi): ghi `huba.env` và đổi kênh ĐANG chạy | chờ chủ máy chốt: dựng wizard mới, hay chỉ dẫn sang trang đã có (`huba accounts` / `huba setup`) bằng một nút như K6.5 | 🅲 |
+| K7.11 | `GET /api/settings` (chỉ đọc): từng trường lá của cấu hình đang chạy (trừ `claude_accounts` — đã ở K6; `sudo_password_env` chỉ TÊN) + kiểu + mặc định trong mã + phiên bản huba + revision = SHA-256 của tệp | `tests/ui_settings` RED trước: giá trị = tệp · trường khác mặc định được đánh dấu · cấy rò giá trị env ⟹ đỏ | 🅷 |
+| K7.12 | Sửa MỘT trường: `POST /api/settings {key, value, revision}` ⟹ `set_config_field` (thêm tham số `via`, hết ghi cứng `"chat"`); revision lệch ⟹ 409, KHÔNG ghi | tests: sai kiểu ⟹ lời từ chối nguyên văn + tệp không đổi (so byte) · revision cũ ⟹ 409 + tệp không đổi · cấy bỏ kiểm revision ⟹ đỏ · test Telegram `/set` cũ vẫn xanh | 🅷 |
+| K7.13 | Đo «áp dụng khi nào» cho từng trường (hubd đọc lại cấu hình mỗi vòng hay chỉ lúc khởi động) — kết quả là bảng trong mã, giao diện đọc bảng ấy | bảng có `file:line` cho từng trường; trường chưa đo được ghi «chưa đo», không đoán | 🅷 |
+| K7.14 | Màn «Cài đặt»: nhóm theo mục, giá trị + mặc định, sửa tại chỗ có hỏi xác nhận, nói «áp dụng: ngay / phiên mới / cần khởi động lại» theo bảng K7.13; xung đột revision ⟹ nạp lại, giữ chữ đang gõ | e2e trên BẢN SAO cấu hình: sửa ⟹ đúng một trường đổi · huỷ ⟹ không đổi · SHA-256 cấu hình thật trước = sau · ảnh đã xem | 🅷 |
+
+## K8+ — chưa bóc nhỏ (bóc khi tới)
+Đóng gói `.deb` + Windows + Mac (cần SDK, xem `huba/.tmp` ghi chú zigbuild) · E2E bằng UI thật trên WebView thật (Playwright không lái
+được WebKitGTK ⟹ phải dùng WebDriver hoặc người nhìn — chưa đo).
 
 ## Điều chưa biết (không đoán)
 - Mức «gốc» chủ máy cần (§2) — chặn K3.5 và mọi thứ sau.
