@@ -175,16 +175,20 @@ reads the same snapshot `huba sessions` reads, so the two agree on the count.
   **Phiên** — the session list, search and paging over the whole list ·
   **Chat** — read one Claude session (messages, collapsed steps, the running step, the
   final answer) and send one message into it ·
-  **Báo cáo token** — tokens per day / model / session / account from the CLIs' own logs ·
+  **Báo cáo token** — tokens per day / model / session / account / project from the CLIs' own
+  logs (a turn belongs to the project directory the session stood in at that turn) ·
   **Tài khoản & model** — accounts, checks, quota with its age, lock/unlock, model and
   effort, and a button that opens the existing `huba accounts` page for add/login ·
   **Hoạt động** — the tail of `logs/huba.log` (last 1 MiB; warnings and errors grouped by
   event name), Telegram messages received and what became of them, failed cycles, recent
-  routes, and a JSON diagnostics export of whatever is filtered.
+  routes, and a JSON diagnostics export of whatever is filtered ·
+  **Dự án** — the folders `/new -s` accepts, which have a `CLAUDE.md`, the sessions huba
+  says are working on each (click through to the filtered session list), tokens of the
+  last 7 days.
   Every screen has the same three states that never lie — empty, normal, and *data is
   stale* (a failed read keeps the last picture instead of drawing "0"); a source that
   cannot be read says *chưa đo*, never 0.
-- **What it does not do yet:** **Kết nối**, **Dự án**, **Cài đặt** (menu shows *Sắp có*).
+- **What it does not do yet:** **Kết nối**, **Cài đặt** (menu shows *Sắp có*).
   Sending from Chat has only been exercised against a fake send door in the browser
   tests — typing into a real terminal from the UI has **not** been accepted on a live
   session yet. Telegram remains the full command channel.

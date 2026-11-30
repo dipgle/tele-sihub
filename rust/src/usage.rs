@@ -30,6 +30,10 @@ pub struct UsageRec {
     pub ts: String,
     pub model: String,
     pub cwd: String,
+    /// cwd KHÁC mà các dòng trùng `message.id` của cùng lượt mang, theo thứ tự gặp. CLI ghi mỗi khối nội dung một dòng, và
+    /// giữa các dòng ấy shell có thể đã `cd` hoặc bị đặt lại về gốc (đo 30/11: 1.871 / 28.084 lượt). Xem [`du_an_cua_luot`].
+    #[serde(skip)]
+    pub cwd_khac: Vec<String>,
     pub subagent: bool,
     /// Input CHƯA cache (Claude: `input_tokens` không gồm hai trường cache).
     pub input: Option<u64>,
@@ -152,6 +156,7 @@ fn quet_mot<R: BufRead>(r: R, ten: &str, subagent: bool, scan: &mut Scan) {
             ts: chu(&d, "timestamp"),
             model,
             cwd: chu(&d, "cwd"),
+            cwd_khac: Vec::new(),
             subagent: subagent || d.get("isSidechain").and_then(Value::as_bool) == Some(true),
             input: so(u, "input_tokens"),
             cache_read: so(u, "cache_read_input_tokens"),
@@ -185,6 +190,16 @@ fn dua_vao(scan: &mut Scan, mut rec: UsageRec, request_id: &str) {
     };
     match scan.da_thay.get(&khoa) {
         Some(&i) => {
+            // Giữ mọi cwd KHÁC mà lượt này từng mang (thứ tự gặp), kể cả khi bản ghi bị thay vì số liệu lệch.
+            let mut cwds: Vec<String> = std::iter::once(scan.recs[i].cwd.clone())
+                .chain(scan.recs[i].cwd_khac.iter().cloned())
+                .collect();
+            // Bản đến sau có thể đã gom cwd riêng trong tệp của nó (gộp xuyên tệp) — giữ cả những cái ấy.
+            for c in std::iter::once(&rec.cwd).chain(rec.cwd_khac.iter()) {
+                if !cwds.contains(c) {
+                    cwds.push(c.clone());
+                }
+            }
             let cu = &scan.recs[i];
             let cung_so = cu.input == rec.input
                 && cu.cache_read == rec.cache_read
@@ -195,11 +210,16 @@ fn dua_vao(scan: &mut Scan, mut rec: UsageRec, request_id: &str) {
                 if rec.subagent && !cu.subagent {
                     scan.recs[i].subagent = true;
                 }
+                scan.recs[i].cwd_khac = cwds.split_off(1);
             } else {
                 scan.xung_dot += 1;
                 let sub = cu.subagent || rec.subagent;
+                // Số liệu lấy bản SAU (như cũ); cwd chính vẫn là cwd gặp ĐẦU TIÊN của lượt.
+                let dau = cwds.remove(0);
                 scan.recs[i] = UsageRec {
                     subagent: sub,
+                    cwd: dau,
+                    cwd_khac: cwds,
                     ..rec
                 };
             }
@@ -409,6 +429,7 @@ pub fn quet_opencode(db: &Path, tai_khoan: &str, scan: &mut Scan) -> OpencodeNgu
                     .unwrap_or("")
                     .to_string(),
                 cwd: dir,
+                cwd_khac: Vec::new(),
                 subagent: parent.is_some_and(|p| !p.is_empty()),
                 input: g("input"),
                 cache_read: c("read"),
@@ -521,19 +542,46 @@ pub fn quy_thuoc_claude(scan: &mut Scan, accs: &[(String, PathBuf)]) -> QuyThuoc
     q
 }
 
-/// Dự án của một `cwd`: thành phần ĐẦU dưới gốc workspace (đường đã giải symlink). Ngoài gốc ⟹ rỗng.
-pub fn du_an_cua(cwd: &str, goc: &Path) -> String {
-    Path::new(cwd)
-        .strip_prefix(goc)
-        .ok()
-        .and_then(|r| r.components().next())
-        .map(|c| c.as_os_str().to_string_lossy().to_string())
+/// Dự án của một `cwd`, cùng dạng với `folder` của phiên (`huba`, `AI/codetrail`): thành phần ĐẦU dưới gốc workspace; khi
+/// thành phần đầu là một NGĂN đã khai (`project_roots`, vd `AI`) thì lấy thêm bậc sau. Đứng ngay gốc, hoặc ngoài gốc ⟹ rỗng.
+pub fn du_an_cua(cwd: &str, goc: &Path, ngan: &[String]) -> String {
+    let Ok(rel) = Path::new(cwd).strip_prefix(goc) else {
+        return String::new();
+    };
+    let mut bac = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_string());
+    let Some(dau) = bac.next() else {
+        return String::new();
+    };
+    let la_ngan = ngan
+        .iter()
+        .any(|n| n.trim().trim_matches('/') == dau.as_str());
+    match bac.next() {
+        Some(sau) if la_ngan => format!("{dau}/{sau}"),
+        _ => dau,
+    }
+}
+
+/// Dự án của MỘT lượt: dự án ĐẦU TIÊN mà một dòng của lượt đứng trong (cwd chính trước, rồi các cwd khác theo thứ tự gặp);
+/// không dòng nào đứng trong dự án ⟹ rỗng. «Dòng đầu thắng» trần đưa cả lượt về «ngoài» chỉ vì dòng đầu được ghi trước lệnh `cd`.
+pub fn du_an_cua_luot(r: &UsageRec, goc: &Path, ngan: &[String]) -> String {
+    std::iter::once(&r.cwd)
+        .chain(r.cwd_khac.iter())
+        .map(|c| du_an_cua(c, goc, ngan))
+        .find(|d| !d.is_empty())
         .unwrap_or_default()
 }
 
 /// Gom về «khối» (ngày giờ máy × model × phiên) để giao diện tự lọc/cộng mà không phải tải
 /// từng lượt. Tổng chỉ cộng bản ghi ĐỦ; `n - n_du` là phần thiếu, công bố riêng.
-pub fn tong_hop(scan: &Scan, goc: &Path, oc: &[OpencodeNguon], qt: Option<&QuyThuoc>) -> Value {
+pub fn tong_hop(
+    scan: &Scan,
+    goc: &Path,
+    ngan: &[String],
+    oc: &[OpencodeNguon],
+    qt: Option<&QuyThuoc>,
+) -> Value {
     use chrono::{DateTime, Local};
     #[derive(Default)]
     struct K {
@@ -546,7 +594,15 @@ pub fn tong_hop(scan: &Scan, goc: &Path, oc: &[OpencodeNguon], qt: Option<&QuyTh
         output: u64,
         reasoning: u64,
     }
-    type Khoa = (String, String, String, String, String);
+    // 🔴 Dự án nằm TRONG khoá, quy theo cwd của TỪNG lượt. Đo 30/11 (10.274 lượt, 2,33 tỷ token/7 ngày): quy theo cwd đầu
+    // của phiên thì 98,9 % token về «(ngoài)» — huba mở mọi phiên từ gốc workspace rồi `cd` trong đề bài; theo từng lượt
+    // thì còn 4,7 %.
+    type Khoa = (String, String, String, String, String, String);
+    // Token theo dự án của từng phiên ⟹ «dự án của phiên» = dự án THẬT ăn nhiều token nhất (hiện ở bảng theo phiên).
+    let mut theo_du_an: std::collections::BTreeMap<
+        String,
+        std::collections::BTreeMap<String, u64>,
+    > = Default::default();
     let mut khoi: std::collections::BTreeMap<Khoa, K> = Default::default();
     let mut phien: std::collections::BTreeMap<String, (String, String, String)> =
         Default::default();
@@ -568,6 +624,7 @@ pub fn tong_hop(scan: &Scan, goc: &Path, oc: &[OpencodeNguon], qt: Option<&QuyTh
                 ts_cuoi = r.ts.clone();
             }
         }
+        let du_an = du_an_cua_luot(r, goc, ngan);
         let k = khoi
             .entry((
                 ngay,
@@ -575,6 +632,7 @@ pub fn tong_hop(scan: &Scan, goc: &Path, oc: &[OpencodeNguon], qt: Option<&QuyTh
                 r.session_id.clone(),
                 r.cli.clone(),
                 r.tai_khoan.clone(),
+                du_an.clone(),
             ))
             .or_default();
         k.n += 1;
@@ -588,6 +646,14 @@ pub fn tong_hop(scan: &Scan, goc: &Path, oc: &[OpencodeNguon], qt: Option<&QuyTh
             k.cache_write += r.cache_write.unwrap_or(0);
             k.output += r.output.unwrap_or(0);
             k.reasoning += r.reasoning.unwrap_or(0);
+            *theo_du_an
+                .entry(r.session_id.clone())
+                .or_default()
+                .entry(du_an)
+                .or_default() += r.input.unwrap_or(0)
+                + r.cache_read.unwrap_or(0)
+                + r.cache_write.unwrap_or(0)
+                + r.output.unwrap_or(0);
         }
         let p = phien
             .entry(r.session_id.clone())
@@ -617,6 +683,7 @@ pub fn tong_hop(scan: &Scan, goc: &Path, oc: &[OpencodeNguon], qt: Option<&QuyTh
             "dong_synthetic": scan.dong_synthetic,
             "dong_khong_id": scan.dong_khong_id,
             "so_luot": scan.recs.len(),
+            "luot_nhieu_cwd": scan.recs.iter().filter(|r| !r.cwd_khac.is_empty()).count(),
             "so_luot_du": so_du,
             "khong_ngay": khong_ngay,
             "ts_dau": ts_dau,
@@ -624,15 +691,24 @@ pub fn tong_hop(scan: &Scan, goc: &Path, oc: &[OpencodeNguon], qt: Option<&QuyTh
             "mui_gio": Local::now().format("%:z").to_string(),
             "tai_khoan": "Claude: theo session-env/file-history của từng tài khoản (phiên không có dấu vết hoặc có ở nhiều acc ⟹ chưa quy thuộc); opencode: theo kho của từng tài khoản",
         },
-        "khoi": khoi.into_iter().map(|((ngay, model, phien, cli, tai_khoan), k)| json!({
-            "ngay": ngay, "model": model, "phien": phien, "cli": cli, "tai_khoan": tai_khoan,
+        "khoi": khoi.into_iter().map(|((ngay, model, phien, cli, tai_khoan, du_an), k)| json!({
+            "ngay": ngay, "model": model, "du_an": du_an, "phien": phien, "cli": cli, "tai_khoan": tai_khoan,
             "reasoning": k.reasoning,
             "n": k.n, "n_du": k.n_du, "n_sub": k.n_sub,
             "input": k.input, "cache_read": k.cache_read,
             "cache_write": k.cache_write, "output": k.output,
         })).collect::<Vec<_>>(),
         "phien": phien.into_iter().map(|(id, (cwd, dau, cuoi))| {
-            let du_an = du_an_cua(&cwd, goc);
+            // Nhiều token nhất trong các dự án THẬT (tên không rỗng); không lượt đủ nào ở dự án thật ⟹ theo cwd đầu.
+            let du_an = theo_du_an
+                .get(&id)
+                .and_then(|m| {
+                    m.iter()
+                        .filter(|(ten, _)| !ten.is_empty())
+                        .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
+                        .map(|(ten, _)| ten.clone())
+                })
+                .unwrap_or_else(|| du_an_cua(&cwd, goc, ngan));
             (id, json!({"cwd": cwd, "du_an": du_an, "ts_dau": dau, "ts_cuoi": cuoi}))
         }).collect::<serde_json::Map<_, _>>(),
     })

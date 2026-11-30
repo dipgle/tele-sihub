@@ -11,7 +11,7 @@ const NAV = [
   ['chat', '◫', 'Chat'], ['sessions', '▦', 'Phiên'], ['reports', '▥', 'Báo cáo token'], ['accounts', '♙', 'Tài khoản & model'],
   ['connections', '⌁', 'Kết nối'], ['projects', '▱', 'Dự án'], ['activity', '≋', 'Hoạt động'], ['settings', '⚙', 'Cài đặt'],
 ];
-const LIVE = new Set(['sessions', 'chat', 'reports', 'accounts', 'activity']); // màn đã làm thật; còn lại hiện «Sắp có»
+const LIVE = new Set(['sessions', 'chat', 'reports', 'accounts', 'activity', 'projects']); // màn đã làm thật; còn lại hiện «Sắp có»
 const PAGE_SIZE = 10;
 const REFRESH_MS = 5000;
 const STALE_MS = 30000; // bản đệm cũ hơn mức này ⟹ gọi là «dữ liệu cũ» dù không có lỗi
@@ -81,9 +81,16 @@ function relTime(iso) {
 const clock = (ms) => (ms ? new Date(ms).toLocaleTimeString('vi-VN') : '—');
 const cut = (t, n) => { const s = String(t ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
 
+// K7.5: `#sessions/<đường dự án từ gốc workspace>` (bấm «n phiên ›» ở màn Dự án) ⟹ chỉ phiên mà huba khai đang làm dự án ấy
+// (`folder`), CÙNG một hàm ghép với màn Dự án (`HubaProjects.khopFolder`) nên số ở hai màn không thể lệch nhau. Không phải tìm
+// chữ: ô tìm còn khớp cả «nội dung cuối» có nhắc tên dự án, và `huba` sẽ ăn nhầm `huba-x`.
+const duAnLoc = () => (route().name === 'sessions' && window.HubaProjects ? route().arg : '');
+
 function filtered(all) {
   const q = S.q.trim().toLowerCase();
+  const da = duAnLoc();
   return all.filter((s) => {
+    if (da && !window.HubaProjects.khopFolder(s.folder, da)) return false;
     if (S.status !== 'all' && stateOf(s).key !== S.status) return false;
     if (!q) return true;
     return [s.label, s.name, s.folder, s.cwd, s.account, s.last_text].some((f) => String(f ?? '').toLowerCase().includes(q));
@@ -156,7 +163,9 @@ function renderSessions() {
       `<div class="card summary"><span>Đang chờ bạn</span><strong data-testid="n-idle">${cnt('idle')}</strong></div></div>` +
       `<div class="card"><div class="toolbar"><div class="actions"><label for="status" class="sr-only">Lọc trạng thái</label>` +
       `<select id="status">${[['all', 'Mọi trạng thái'], ['working', 'Đang làm'], ['idle', 'Đang chờ bạn'], ['asking', 'Cần mật khẩu'], ['shell', 'Cửa sổ trống']]
-        .map(([v, t]) => `<option value="${v}"${S.status === v ? ' selected' : ''}>${t}</option>`).join('')}</select></div></div>` +
+        .map(([v, t]) => `<option value="${v}"${S.status === v ? ' selected' : ''}>${t}</option>`).join('')}</select>` +
+      (duAnLoc() ? `<span class="pill" data-testid="loc-du-an">Chỉ phiên của dự án <code>${esc(duAnLoc())}</code> <a href="#sessions" data-testid="bo-loc-du-an">✕ bỏ lọc</a></span>` : '') +
+      `</div></div>` +
       (rows.length === 0
         ? '<div class="empty" data-testid="no-match"><h2>Không có phiên khớp bộ lọc</h2><p>Đổi từ khoá hoặc trạng thái.</p></div>'
         : `<div class="table-wrap"><table><thead><tr><th>STT</th><th>Phiên</th><th>Dự án</th><th>Tài khoản</th><th>Trạng thái</th><th>Hoạt động cuối</th><th>Nội dung cuối</th></tr></thead><tbody>${tr}</tbody></table></div>` +
@@ -400,6 +409,11 @@ function render() {
   if (id === 'accounts') {
     if (window.HubaAccounts) window.HubaAccounts.mount($('#main'));
     else $('#main').innerHTML = '<div class="page"><div class="notice error" role="alert" data-testid="notice">⚠ Không nạp được accounts.js — màn Tài khoản không chạy.</div></div>';
+    return;
+  }
+  if (id === 'projects') {
+    if (window.HubaProjects) window.HubaProjects.mount($('#main'));
+    else $('#main').innerHTML = '<div class="page"><div class="notice error" role="alert" data-testid="notice">⚠ Không nạp được projects.js — màn Dự án không chạy.</div></div>';
     return;
   }
   if (id === 'activity') {

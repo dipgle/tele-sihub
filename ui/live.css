@@ -47,5 +47,10 @@ details.steps[open]>summary{margin-bottom:4px}
 #hd-root .pager button,#hd-root .pager .current{white-space:nowrap}
 @media(max-width:650px){#hd-root .page-top{flex-wrap:wrap}#hd-root .table-footer{flex-wrap:wrap}}
 
+/* Dự án (K7.5) */
+.da-duong{white-space:normal;overflow-wrap:anywhere}
+#da-root .pager button,#da-root .pager .current{white-space:nowrap}
+@media(max-width:650px){#da-root .table-footer{flex-wrap:wrap}}
+
 .composer-wrap{margin-top:16px}.composer-wrap .composer{margin-top:0}.send-result{margin:0 0 8px;overflow-wrap:anywhere}
 .composer textarea:disabled{background:#eef1f2;color:var(--muted)}.composer textarea[readonly]{opacity:.7}

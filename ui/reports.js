@@ -56,10 +56,8 @@
       if (R.model !== 'all' && k.model !== R.model) return false;
       if (R.cli !== 'all' && k.cli !== R.cli) return false;
       if (R.acc !== 'all' && (k.tai_khoan || CHUA_QT) !== R.acc) return false;
-      if (R.project !== 'all') {
-        const p = d.phien[k.phien];
-        if (((p && p.du_an) || '') !== (R.project === '(ngoài)' ? '' : R.project)) return false;
-      }
+      // Dự án quy theo TỪNG khối (cwd của lượt), không theo phiên: một phiên mở từ gốc workspace rồi `cd` vào dự án vẫn tính đúng.
+      if (R.project !== 'all' && (k.du_an || '') !== (R.project === '(ngoài)' ? '' : R.project)) return false;
       return true;
     });
   }
@@ -276,7 +274,7 @@
       $('#rp-nguon').innerHTML = `<p>${esc(wait)}</p>`;
       return;
     }
-    const projects = [...new Set(Object.values(d.phien).map((p) => p.du_an || '(ngoài)'))].sort();
+    const projects = [...new Set(d.khoi.map((k) => k.du_an || '(ngoài)'))].sort();
     const models = [...new Set(d.khoi.map((k) => k.model))].sort();
     fillSelect('rp-project', projects, R.project, 'Mọi dự án');
     fillSelect('rp-model', models, R.model, 'Mọi model');

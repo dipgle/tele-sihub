@@ -93,6 +93,7 @@ pub mod ten_phien;
 pub mod tin_den;
 pub mod ui_accounts;
 pub mod ui_activity;
+pub mod ui_projects;
 pub mod ui_send;
 pub mod uiserver;
 pub mod usage;

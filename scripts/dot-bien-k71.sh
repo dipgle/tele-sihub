@@ -1,57 +1,10 @@
 #!/bin/bash
-# Đối chứng ngược K7.1 (`/api/activity`): cấy từng lỗi vào mã, bộ `tests/ui_activity.rs` PHẢI ĐỎ; trả mã gốc, PHẢI XANH.
-# Kết quả: dòng "DB <tên> => ĐỎ|XANH-OAN" và "GOC => XANH|ĐỎ-OAN"; cuối cùng DOT_BIEN_EXIT (0 = mọi lỗi cấy đều bị bắt).
-# Binary test được CHÉP ra thư mục sạch rồi mới chạy (cùng lý do với gate.sh: target/debug/deps quá đông mục).
-# Bản lưu mã gốc nằm ở `.tmp/dot-bien-k71/<tên tệp>.goc`; chạy dở ⟹ chép tay từ đó về `rust/src/`.
-set -u
-cd "$(dirname "$0")/../rust" || exit 2
-TEP=(src/ui_activity.rs src/uiserver.rs)
-OUT=../.tmp/dot-bien-k71
-mkdir -p "$OUT" || exit 2
-luu() { echo "$OUT/$(basename "$1").goc"; }
-for f in "${TEP[@]}"; do cp "$f" "$(luu "$f")" || exit 2; done
-sai=0
-
-tra_goc() { for f in "${TEP[@]}"; do cp "$(luu "$f")" "$f"; done; }
-
-# Dựng + chép + chạy. Mã: 0 xanh · 1 đỏ (test hỏng HOẶC không biên dịch được) · 2 không đo được (không thấy binary).
-chay() { # $1 = nhãn log
-  cargo test --offline --test ui_activity --no-run --message-format=json > "$OUT/$1.build.json" 2> "$OUT/$1.build.err" || return 1
-  local bin
-  bin="$(python3 -I -c '
-import json,sys
-for l in open(sys.argv[1]):
-    try: o=json.loads(l)
-    except Exception: continue
-    if o.get("reason")=="compiler-artifact" and o.get("executable") and o["target"]["name"]=="ui_activity": print(o["executable"])
-' "$OUT/$1.build.json" | tail -n 1)"
-  [ -n "$bin" ] && [ -e "$bin" ] || return 2
-  cp "$bin" "$OUT/$1.bin" || return 2
-  "$OUT/$1.bin" > "$OUT/$1.log" 2>&1
-}
-
-cay() { # $1 = tên, $2 = tệp, $3 = chuỗi cũ, $4 = chuỗi mới, $5 = ca PHẢI đỏ
-  tra_goc
-  python3 -I - "$2" "$3" "$4" <<'PY'
-import sys
-f, cu, moi = sys.argv[1:4]
-s = open(f, encoding="utf-8").read()
-if s.count(cu) != 1:
-    print(f"KHÔNG CẤY ĐƯỢC: «{cu}» xuất hiện {s.count(cu)} lần (cần đúng 1)")
-    sys.exit(3)
-open(f, "w", encoding="utf-8").write(s.replace(cu, moi))
-PY
-  if [ $? -ne 0 ]; then echo "DB $1 => KHÔNG CẤY ĐƯỢC"; sai=$((sai+1)); return; fi
-  chay "$1"; local rc=$?
-  if [ $rc -eq 2 ]; then echo "DB $1 => KHÔNG ĐO ĐƯỢC (không thấy binary)"; sai=$((sai+1)); return; fi
-  if [ $rc -eq 0 ]; then echo "DB $1 => XANH-OAN (lỗi cấy mà test vẫn xanh)"; sai=$((sai+1)); return; fi
-  # Đỏ phải đỏ ĐÚNG CA: biên dịch hỏng hay ca khác đỏ thì chưa chứng minh được gì về lỗi vừa cấy.
-  if [ -f "$OUT/$1.log" ] && grep -q "^test $5 \.\.\. FAILED" "$OUT/$1.log"; then
-    echo "DB $1 => ĐỎ (đúng ca $5)"
-  else
-    echo "DB $1 => ĐỎ SAI CHỖ (ca $5 không đỏ — xem $OUT/$1.log / $1.build.err)"; sai=$((sai+1))
-  fi
-}
+# Đối chứng ngược K7.1 (`/api/activity`): cấy từng lỗi vào mã, bộ `tests/ui_activity.rs` PHẢI ĐỎ đúng ca; trả mã gốc, PHẢI XANH.
+# Cách chạy + cách đọc kết quả: xem `scripts/dot-bien-lib.sh`. Mã thoát 0 = mọi lỗi cấy đều bị bắt.
+DB_TEST=ui_activity
+DB_TEP=(src/ui_activity.rs src/uiserver.rs)
+DB_OUT=../.tmp/dot-bien-k71
+. "$(dirname "$0")/dot-bien-lib.sh"
 
 cay bo_che_bi_mat src/ui_activity.rs \
   'serde_json::from_str::<Value>(&crate::logging::redact(l))' \
@@ -102,11 +55,5 @@ cay loi_xoa_ban_cu src/uiserver.rs \
         c.tried_at_ms = Some(now);' \
   api_activity_can_cookie_va_loi_thi_giu_ban_cu
 
-tra_goc
-chay goc; rc=$?
-if [ $rc -eq 0 ]; then echo "GOC => XANH (đúng)"; else echo "GOC => ĐỎ-OAN (mã $rc)"; sai=$((sai+1)); fi
-for f in "${TEP[@]}"; do
-  cmp -s "$f" "$(luu "$f")" || { echo "⚠ $f KHÔNG khớp bản lưu $(luu "$f")"; sai=$((sai+1)); }
-done
-echo "DOT_BIEN_EXIT=$sai"
-exit $sai
+
+ket_thuc

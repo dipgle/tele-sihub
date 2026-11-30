@@ -55,7 +55,7 @@ function theoDoi(page) {
 
 // Phép cộng ĐỘC LẬP (không dùng mã của reports.js): lọc khối theo ngày/model rồi cộng.
 const isoDay = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-function tongKhoi(d, { days = 30, model = null, cli = null, acc = null } = {}) {
+function tongKhoi(d, { days = 30, model = null, cli = null, acc = null, da = null } = {}) {
   let from = '';
   if (days) { const x = new Date(); x.setDate(x.getDate() - (days - 1)); from = isoDay(x); }
   let tong = 0, n = 0, n_du = 0;
@@ -64,6 +64,7 @@ function tongKhoi(d, { days = 30, model = null, cli = null, acc = null } = {}) {
     if (model && k.model !== model) continue;
     if (cli && k.cli !== cli) continue;
     if (acc && (k.tai_khoan || '(chưa quy thuộc)') !== acc) continue;
+    if (da !== null && (k.du_an || '(ngoài)') !== da) continue;
     tong += k.input + k.cache_read + k.cache_write + k.output;
     n += k.n; n_du += k.n_du;
   }
@@ -146,6 +147,25 @@ async function chayEngine(ten, tc) {
   } else {
     khongDo++;
     console.log(P('KHÔNG ĐO ĐƯỢC R4b/R4c: /api/usage không có khối opencode nào'));
+  }
+
+  // R4e — lọc DỰ ÁN. 🔴 Đo 30/11: bộ lọc này CHƯA TỪNG có ca đo, và trên dữ liệu thật nó dồn gần hết token về «(ngoài)» vì
+  // dự án từng được quy theo cwd ĐẦU của phiên (huba mở mọi phiên từ gốc workspace). Nay mỗi khối mang `du_an` theo cwd từng lượt.
+  const dsDa = [...new Set(api.khoi.map((k) => k.du_an === undefined ? '<thiếu>' : (k.du_an || '(ngoài)')))].sort();
+  const optDa = (await page.locator('#rp-project option').evaluateAll((os) => os.map((o) => o.value))).filter((v) => v !== 'all').sort();
+  ca(P('R4e ô «Dự án» liệt kê đúng tập du_an của các khối (mỗi khối đều mang du_an)'), !dsDa.includes('<thiếu>') && JSON.stringify(optDa) === JSON.stringify(dsDa) && dsDa.length > 0, `${optDa.length} mục · API ${dsDa.length}`);
+  const thatDa = dsDa.filter((x) => x !== '(ngoài)' && x !== '<thiếu>').map((x) => [x, tongKhoi(api, { days: 0, da: x }).tong]).sort((a, b) => b[1] - a[1]);
+  if (!thatDa.length || thatDa[0][1] === 0) { khongDo++; console.log(P('KHÔNG ĐO ĐƯỢC R4f: không khối nào thuộc một dự án thật')); }
+  else {
+    await page.selectOption('#rp-project', thatDa[0][0]);
+    const manDa = await soTrongTitle(page.locator('[data-testid=rp-k-tong]'));
+    ca(P(`R4f lọc dự án «${thatDa[0][0]}» ⟹ Tổng = cộng riêng các khối của dự án ấy`), manDa === thatDa[0][1] && manDa !== manAll, `màn ${manDa} · cộng ${thatDa[0][1]} · toàn bộ ${manAll}`);
+    await page.selectOption('#rp-project', '(ngoài)').catch(() => {});
+    const manNg = await soTrongTitle(page.locator('[data-testid=rp-k-tong]'));
+    const kNg = tongKhoi(api, { days: 0, da: '(ngoài)' }).tong;
+    // Không đặt ngưỡng «bao nhiêu % là ổn»: chỉ khẳng định màn = phép cộng, và IN tỉ lệ để người đọc log thấy.
+    if (dsDa.includes('(ngoài)')) ca(P('R4g lọc «(ngoài)» ⟹ Tổng = cộng các khối không thuộc dự án nào'), manNg === kNg, `màn ${manNg} · cộng ${kNg} · = ${(kNg / kAll.tong * 100).toFixed(1)} % toàn bộ`);
+    await page.selectOption('#rp-project', 'all');
   }
 
   // R5 — bốn biểu đồ vẽ thật (SVG có hình), không phải khung trống.

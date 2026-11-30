@@ -208,7 +208,7 @@ fn tong_hop_cong_chi_ban_ghi_du_va_noi_phan_thieu() {
     s += "\n";
     let mut scan = Scan::default();
     quet_claude(Cursor::new(s), "t", &mut scan);
-    let v = tong_hop(&scan, std::path::Path::new("/p"), &[], None);
+    let v = tong_hop(&scan, std::path::Path::new("/p"), &[], &[], None);
     let khoi = v["khoi"].as_array().expect("khoi");
     let n: u64 = khoi.iter().map(|k| k["n"].as_u64().unwrap_or(0)).sum();
     let n_du: u64 = khoi.iter().map(|k| k["n_du"].as_u64().unwrap_or(0)).sum();
@@ -225,5 +225,168 @@ fn tong_hop_cong_chi_ban_ghi_du_va_noi_phan_thieu() {
     assert_eq!(
         v["phien"]["S1"]["du_an"], "du-an",
         "dự án = thành phần đầu dưới gốc"
+    );
+}
+
+fn dong_tai(id: &str, cwd: &str, out: u64, ts: &str) -> String {
+    format!(
+        r#"{{"type":"assistant","sessionId":"S1","cwd":"{cwd}","timestamp":"{ts}","requestId":"req_{id}","message":{{"id":"{id}","model":"opus","usage":{{"input_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":{out}}}}}}}"#
+    )
+}
+
+/// 🔴 Đo 30/11 trên máy thật (88 tệp, 10.274 lượt, 2,33 tỷ token trong 7 ngày): huba mở MỌI phiên từ gốc workspace rồi `cd`
+/// trong đề bài, nên quy dự án theo cwd ĐẦU của phiên đưa 98,9 % token về «(ngoài)»; quy theo cwd của TỪNG LƯỢT thì
+/// dwork 71,9 % · huba 13,4 % · remote 7,2 % · còn 4,7 % ở gốc. Bộ lọc «Dự án» của Báo cáo token và cột «Token 7 ngày» của
+/// màn Dự án đều đứng trên con số này.
+#[test]
+fn du_an_quy_theo_cwd_cua_tung_luot_khong_theo_cwd_dau_phien() {
+    use huba::usage::tong_hop;
+    let s = [
+        dong_tai("m1", "/p", 10, "2026-11-30T01:00:00Z"), // đứng ở gốc: chưa thuộc dự án nào
+        dong_tai("m2", "/p/dwork/dev-dci", 20, "2026-11-30T01:01:00Z"),
+        dong_tai("m3", "/p/AI/codetrail/src", 40, "2026-11-30T01:02:00Z"), // `AI` là NGĂN ⟹ dự án là AI/codetrail
+        dong_tai("m4", "/p/dwork", 80, "2026-11-30T01:03:00Z"),
+        dong_tai("m5", "/tmp/ngoai", 160, "2026-11-30T01:04:00Z"), // ngoài workspace
+    ]
+    .join("\n");
+    let mut scan = Scan::default();
+    quet_claude(Cursor::new(s), "t", &mut scan);
+    let ngan = vec![String::new(), "AI".to_string()];
+    let v = tong_hop(&scan, std::path::Path::new("/p"), &ngan, &[], None);
+    let mut theo: std::collections::BTreeMap<String, u64> = Default::default();
+    for k in v["khoi"].as_array().expect("khoi") {
+        let da = k["du_an"]
+            .as_str()
+            .expect("mỗi khối phải mang du_an")
+            .to_string();
+        *theo.entry(da).or_default() += k["output"].as_u64().unwrap_or(0);
+    }
+    let mong: std::collections::BTreeMap<String, u64> = [
+        (String::new(), 170),
+        ("AI/codetrail".to_string(), 40),
+        ("dwork".to_string(), 100),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(theo, mong, "token đi theo thư mục của TỪNG lượt");
+    assert_eq!(
+        theo.values().sum::<u64>(),
+        310,
+        "tách theo dự án không làm đổi tổng"
+    );
+    assert_eq!(
+        v["phien"]["S1"]["du_an"], "dwork",
+        "dự án của phiên = dự án ăn nhiều token nhất trong các dự án THẬT (không phải cwd đầu = gốc, không phải «ngoài»)"
+    );
+}
+
+/// 🔴 Đo 30/11: 1.871 / 28.084 lượt (781 triệu token) có các DÒNG cùng `message.id` mang cwd KHÁC nhau — CLI ghi mỗi khối nội
+/// dung một dòng, và giữa các dòng ấy shell đã `cd` vào dự án hoặc bị đặt lại về gốc workspace. Luật: lượt thuộc dự án ĐẦU TIÊN
+/// mà một dòng của nó đứng trong; chỉ khi không dòng nào đứng trong dự án mới là «ngoài». (Bản «dòng đầu thắng» đưa 485 triệu
+/// token của các lượt như vậy về «ngoài» chỉ vì dòng đầu được ghi trước lệnh `cd`.)
+#[test]
+fn luot_co_nhieu_cwd_thuoc_du_an_dau_tien_no_dung_trong() {
+    use huba::usage::tong_hop;
+    let s = [
+        // mA: dòng đầu ở gốc, dòng sau trong dwork ⟹ dwork
+        dong_tai("mA", "/p", 10, "2026-11-30T01:00:00Z"),
+        dong_tai("mA", "/p/dwork/dev-dci", 10, "2026-11-30T01:00:00Z"),
+        // mB: dòng đầu trong huba, dòng sau bị đặt lại về gốc ⟹ huba
+        dong_tai("mB", "/p/huba/rust", 20, "2026-11-30T01:01:00Z"),
+        dong_tai("mB", "/p", 20, "2026-11-30T01:01:00Z"),
+        // mC: hai dự án ⟹ cái ĐẦU TIÊN (dwork), không cộng đôi
+        dong_tai("mC", "/p/dwork", 40, "2026-11-30T01:02:00Z"),
+        dong_tai("mC", "/p/huba", 40, "2026-11-30T01:02:00Z"),
+        // mD: mọi dòng ở gốc ⟹ ngoài
+        dong_tai("mD", "/p", 80, "2026-11-30T01:03:00Z"),
+        dong_tai("mD", "/p", 80, "2026-11-30T01:03:00Z"),
+    ]
+    .join("\n");
+    let mut scan = Scan::default();
+    quet_claude(Cursor::new(s), "t", &mut scan);
+    let v = tong_hop(
+        &scan,
+        std::path::Path::new("/p"),
+        &[String::new()],
+        &[],
+        None,
+    );
+    let mut theo: std::collections::BTreeMap<String, u64> = Default::default();
+    for k in v["khoi"].as_array().expect("khoi") {
+        *theo
+            .entry(k["du_an"].as_str().unwrap_or("?").to_string())
+            .or_default() += k["output"].as_u64().unwrap_or(0);
+    }
+    let mong: std::collections::BTreeMap<String, u64> = [
+        (String::new(), 80),
+        ("dwork".to_string(), 50),
+        ("huba".to_string(), 20),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(theo, mong);
+    assert_eq!(v["nguon"]["so_luot"], 4, "tám dòng vẫn là BỐN lượt");
+    assert_eq!(
+        v["nguon"]["luot_nhieu_cwd"], 3,
+        "số lượt có hơn một cwd được công bố ở phần nguồn"
+    );
+}
+
+/// Cùng một lượt nằm ở HAI tệp (bản chép của phiên fork/tiếp nối): cwd khác của bản đến SAU — kể cả những cwd nó đã gom
+/// trong tệp của mình — không được rơi mất khi gộp. Thứ tự đọc tệp không xác định, nên có hai lượt đối xứng: tệp nào đọc
+/// trước thì cũng có một lượt đi qua đúng nhánh «bản sau mang nhiều cwd».
+#[test]
+fn gop_xuyen_tep_khong_lam_roi_cwd_cua_ban_den_sau() {
+    use huba::usage::{tong_hop, BoNho};
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let d = tmp.path().join("projects").join("-p");
+    std::fs::create_dir_all(&d).expect("mkdir");
+    let t = "2026-11-30T01:00:00Z";
+    std::fs::write(
+        d.join("a.jsonl"),
+        [
+            dong_tai("mX", "/p", 10, t),
+            dong_tai("mY", "/p", 20, t),
+            dong_tai("mY", "/p/huba", 20, t),
+        ]
+        .join("\n")
+            + "\n",
+    )
+    .expect("ghi");
+    std::fs::write(
+        d.join("b.jsonl"),
+        [
+            dong_tai("mX", "/p", 10, t),
+            dong_tai("mX", "/p/dwork", 10, t),
+            dong_tai("mY", "/p", 20, t),
+        ]
+        .join("\n")
+            + "\n",
+    )
+    .expect("ghi");
+    let scan = BoNho::default()
+        .quet(&tmp.path().join("projects"))
+        .expect("quét");
+    assert_eq!(scan.recs.len(), 2, "bốn dòng hai tệp vẫn là HAI lượt");
+    let v = tong_hop(
+        &scan,
+        std::path::Path::new("/p"),
+        &[String::new()],
+        &[],
+        None,
+    );
+    let mut theo: std::collections::BTreeMap<String, u64> = Default::default();
+    for k in v["khoi"].as_array().expect("khoi") {
+        *theo
+            .entry(k["du_an"].as_str().unwrap_or("?").to_string())
+            .or_default() += k["output"].as_u64().unwrap_or(0);
+    }
+    let mong: std::collections::BTreeMap<String, u64> =
+        [("dwork".to_string(), 10), ("huba".to_string(), 20)]
+            .into_iter()
+            .collect();
+    assert_eq!(
+        theo, mong,
+        "tệp nào đọc trước thì cả hai lượt vẫn về đúng dự án"
     );
 }
