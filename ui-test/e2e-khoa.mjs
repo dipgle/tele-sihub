@@ -42,12 +42,15 @@ async function khoiDong(cfgFile) {
 }
 process.on('exit', () => { for (const s of dsSrv) { try { s.kill(); } catch {} } });
 
+// So theo NỘI DUNG, không theo thứ tự khoá: `config::save` ghi khoá theo thứ tự của struct (đo 30/11: e2e-model M2 từng đỏ
+// OAN — phần khác chỉ đúng model + effort, nhưng chuỗi JSON khác thứ tự).
+const chuan = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : x));
 const docCfg = (p) => JSON.parse(readFileSync(p, 'utf8'));
 /** Hai cấu hình giống hệt nhau trừ đúng trường `locked` của tài khoản `ten`. */
 function chiKhacKhoa(a, b, ten) {
   const x = structuredClone(a), y = structuredClone(b);
   for (const o of [x, y]) for (const r of o.claude_accounts || []) if (r.name === ten) delete r.locked;
-  return JSON.stringify(x) === JSON.stringify(y);
+  return chuan(x) === chuan(y);
 }
 
 async function chayEngine(ten, tc) {

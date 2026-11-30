@@ -18,10 +18,48 @@
     return NF.format(n);
   };
   const POLL_MS = 15000;
-  const A = { acc: null, ses: null, use: null, err: null, fetchedAt: 0, q: '', open: {}, busy: null, kq: null };
+  const A = { acc: null, ses: null, use: null, err: null, fetchedAt: 0, q: '', open: {}, busy: null, kq: null, edit: null, nhap: null };
 
   // K6.3 khoá / mở khoá — cửa ghi là `accounts::set_locked` (chung với Telegram và `huba accounts`). Hỏi xác nhận trước:
   // khoá ⟹ huba thôi tự chọn / tự mở phiên trên tài khoản ấy. Kết quả nói NGUYÊN VĂN lời máy chủ; lỗi thì không đổi gì trên màn.
+  // K6.4 đổi model / effort — cửa ghi `accounts::doi_model_effort` (cấu hình trước, settings.json của tài khoản sau).
+  const MUC = { claude: ['low', 'medium', 'high', 'xhigh', 'max'], opencode: ['default', 'low', 'high', 'max'] };
+  async function luuModel(ten) {
+    if (A.busy) return;
+    const model = ($('#ac-model') || {}).value ?? '';
+    const effort = ($('#ac-effort') || {}).value ?? '';
+    A.busy = ten; A.kq = null;
+    A.nhap = { model, effort }; // bản nháp sống RIÊNG khỏi việc vẽ lại: bị từ chối thì ô vẫn giữ đúng chữ vừa gõ
+    try {
+      const r = await fetch('/api/accounts/' + encodeURIComponent(ten) + '/model', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: model.trim() || null, effort: effort || null }),
+      });
+      const j = await r.json().catch(() => ({}));
+      A.kq = r.ok ? { ok: true, msg: (j.data && j.data.message) || 'Đã lưu.' } : { ok: false, msg: j.error || 'Máy chủ huba trả mã ' + r.status };
+      if (r.ok) { A.edit = null; A.nhap = null; } // lỗi ⟹ GIỮ biểu mẫu với chữ đang gõ để sửa lại
+    } catch (e) {
+      A.kq = { ok: false, msg: 'Mất kết nối tới huba (' + e.message + ') — chưa rõ đã lưu hay chưa; xem lại sau lần làm mới.' };
+    }
+    A.busy = null;
+    A.dangVe = true; update(); A.dangVe = false;
+    await load();
+  }
+  function modelCell(a) {
+    if (A.edit !== a.name) {
+      return `${esc(a.model || 'mặc định của CLI')}${a.effort ? `<br><small>effort ${esc(a.effort)}</small>` : ''}` +
+        (a.in_config ? `<br><button type="button" class="link-button" data-ac-sua="${esc(a.name)}"${A.busy || A.edit ? ' disabled' : ''}>Sửa</button>` : '');
+    }
+    const muc = MUC[a.cli] || MUC.claude;
+    return `<div class="ac-edit" data-testid="ac-edit"><label class="sr-only" for="ac-model">Model</label>` +
+      `<input id="ac-model" value="${esc(A.nhap ? A.nhap.model : a.model || '')}" placeholder="trống = mặc định của CLI" autocomplete="off">` +
+      `<label class="sr-only" for="ac-effort">Effort</label><select id="ac-effort"><option value="">effort mặc định</option>` +
+      muc.map((m) => `<option value="${m}"${(A.nhap ? A.nhap.effort : a.effort) === m ? ' selected' : ''}>${m}</option>`).join('') + `</select>` +
+      `<div><button type="button" data-ac-luu="${esc(a.name)}"${A.busy ? ' disabled' : ''}>${A.busy === a.name ? 'Đang lưu…' : 'Lưu'}</button> ` +
+      `<button type="button" class="link-button" data-ac-huy="1">Huỷ</button></div></div>`;
+  }
+
   async function doiKhoa(ten, khoa) {
     if (A.busy) return;
     const hoi = khoa
@@ -84,7 +122,7 @@
 
   function shell() {
     return `<div class="page" id="ac-root"><div class="page-top"><div><div class="eyebrow">Tài khoản & model</div><h1>Tài khoản trên máy này</h1>` +
-      `<p>Đọc từ cấu hình huba + sổ của từng CLI, làm mới mỗi ${POLL_MS / 1000} giây. Khoá / mở khoá ngay tại đây; thêm · sửa · đăng nhập: chạy <code>huba accounts</code>.</p></div></div>` +
+      `<p>Đọc từ cấu hình huba + sổ của từng CLI, làm mới mỗi ${POLL_MS / 1000} giây. Khoá / mở khoá, sửa model · effort ngay tại đây; thêm tài khoản · đăng nhập: chạy <code>huba accounts</code>.</p></div></div>` +
       `<div id="ac-notice"></div><div class="summary-grid" id="ac-sum"></div>` +
       `<div class="card"><div class="toolbar"><label class="sr-only" for="ac-q">Tìm tài khoản</label>` +
       `<input id="ac-q" type="search" placeholder="Tìm theo tên, CLI, model…" autocomplete="off"></div><div id="ac-table" data-testid="ac-table"></div></div></div>`;
@@ -120,6 +158,8 @@
     $('#ac-sum').innerHTML = `<div class="card summary"><span>Tài khoản</span><strong data-testid="ac-n">${accs.length}</strong></div>` +
       `<div class="card summary"><span>Đang dùng được (không khoá)</span><strong data-testid="ac-mo">${dung}</strong></div>` +
       `<div class="card summary"><span>Có mục chẩn đoán chưa đạt</span><strong data-testid="ac-hong">${hong}</strong></div>`;
+    // Đang sửa ⟹ KHÔNG vẽ lại bảng theo nhịp làm mới (mất chữ đang gõ). Chỉ vẽ lại khi chính thao tác của biểu mẫu yêu cầu.
+    if (A.edit && $('#ac-model') && !A.dangVe) return;
     const q = A.q.trim().toLowerCase();
     const rows = accs.filter((a) => !q || [a.name, a.cli, a.model, a.launch, a.effort].some((x) => String(x ?? '').toLowerCase().includes(q)));
     if (!rows.length) { $('#ac-table').innerHTML = '<div class="empty" data-testid="ac-no-match"><h2>Không có tài khoản khớp</h2></div>'; return; }
@@ -135,7 +175,7 @@
       return `<tr data-testid="ac-row" data-name="${esc(a.name)}"><td>${i + 1}</td>` +
         `<td><b>${esc(a.name)}</b>${a.locked ? ' <span class="pill gray" data-testid="ac-khoa">🔒 khoá</span>' : ''}<br><small><code>${esc(a.launch || '')}</code></small>` +
         (a.in_config ? `<br><button type="button" class="link-button" data-ac-khoa="${esc(a.name)}" data-khoa="${a.locked ? 0 : 1}"${A.busy ? ' disabled' : ''}>${A.busy === a.name ? 'Đang đổi…' : a.locked ? 'Mở khoá' : 'Khoá'}</button>` : '') + `</td>` +
-        `<td>${esc(a.cli)}</td><td>${esc(a.model || 'mặc định của CLI')}${a.effort ? `<br><small>effort ${esc(a.effort)}</small>` : ''}</td>` +
+        `<td>${esc(a.cli)}</td><td data-testid="ac-model">${modelCell(a)}</td>` +
         `<td>${cd}</td><td data-testid="ac-han">${han}</td><td data-testid="ac-phien"${dsPhien ? '' : ' data-chua="1"'}>${dsPhien ? phien[a.name] || 0 : '<span class="muted">chưa đọc</span>'}</td>` +
         `<td data-testid="ac-tok">${coUsage ? (tok[a.name] ? fmtc(tok[a.name]) : '<span class="muted">chưa có</span>') : '<span class="muted">chưa đo</span>'}</td></tr>`;
     }).join('');
@@ -151,10 +191,15 @@
     if (!timer) { load(); timer = setInterval(() => { if ($('#ac-root')) load(); }, POLL_MS); }
   }
   document.addEventListener('click', (e) => {
+    const sua = e.target.closest && e.target.closest('button[data-ac-sua]');
+    if (sua && !sua.disabled) { A.edit = sua.dataset.acSua; A.kq = null; A.nhap = null; A.dangVe = true; update(); A.dangVe = false; const m = $('#ac-model'); if (m) m.focus(); return; }
+    const luu = e.target.closest && e.target.closest('button[data-ac-luu]');
+    if (luu && !luu.disabled) { luuModel(luu.dataset.acLuu); return; }
+    if (e.target.closest && e.target.closest('button[data-ac-huy]')) { A.edit = null; A.nhap = null; A.dangVe = true; update(); A.dangVe = false; return; }
     const b = e.target.closest && e.target.closest('button[data-ac-khoa]');
     if (b && !b.disabled && $('#ac-root')) doiKhoa(b.dataset.acKhoa, b.dataset.khoa === '1');
   });
-  document.addEventListener('input', (e) => { if (e.target.id === 'ac-q') { A.q = e.target.value; update(); } });
+  document.addEventListener('input', (e) => { if (e.target.id === 'ac-q') { A.q = e.target.value; A.dangVe = true; update(); A.dangVe = false; } });
   document.addEventListener('toggle', (e) => { const n = e.target.dataset && e.target.dataset.acOpen; if (n) A.open[n] = e.target.open; }, true);
   window.HubaAccounts = { mount };
 })();
