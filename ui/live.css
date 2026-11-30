@@ -52,5 +52,12 @@ details.steps[open]>summary{margin-bottom:4px}
 #da-root .pager button,#da-root .pager .current{white-space:nowrap}
 @media(max-width:650px){#da-root .table-footer{flex-wrap:wrap}}
 
+/* Kết nối (K7.9) */
+.kn-luoi{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:18px;align-items:start}
+.kn-the h2{font-size:14px;margin:0 0 14px}.kn-the .meta{grid-template-columns:110px 1fr;gap:10px 14px}
+.kn-the .meta dd small{color:var(--muted)}.kn-the .actions{margin-top:16px}.kn-the .actions button{white-space:nowrap}
+.kn-the .notice{margin:14px 0 0;overflow-wrap:anywhere}
+.kn-ghi-chu{font-size:12px;line-height:1.6;color:var(--muted);margin:14px 0 0;overflow-wrap:anywhere}
+
 .composer-wrap{margin-top:16px}.composer-wrap .composer{margin-top:0}.send-result{margin:0 0 8px;overflow-wrap:anywhere}
 .composer textarea:disabled{background:#eef1f2;color:var(--muted)}.composer textarea[readonly]{opacity:.7}

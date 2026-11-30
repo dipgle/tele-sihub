@@ -60,8 +60,15 @@ for (const [w, h, cu] of [[1440, 1000, 'rong'], [390, 844, 'hep']]) {
   await page.getByRole('tab', { name: 'Tổng quan' }).click();
   await nav(/Tài khoản & model/).click();
   await man(`Tài khoản & model ${cu}`, '[data-testid=ac-row]', `6-tai-khoan-${cu}`);
+  // 30/11: ba màn dưới đây đã THẬT từ K7.2 · K7.5 · K7.9, mà bài này vẫn đòi «Hoạt động (sắp có)» ⟹ đỏ từ 03ec48e, không ai chạy lại.
   await nav(/Hoạt động/).click();
-  await man(`Hoạt động (sắp có) ${cu}`, '[data-testid=coming]', `7-sap-co-${cu}`);
+  await man(`Hoạt động ${cu}`, '[data-testid=hd-row]', `7-hoat-dong-${cu}`);
+  await nav(/Dự án/).click();
+  await man(`Dự án ${cu}`, '[data-testid=da-row]', `8-du-an-${cu}`);
+  await nav(/Kết nối/).click();
+  await man(`Kết nối ${cu}`, '[data-testid=kn-hubd-tt]', `9-ket-noi-${cu}`);
+  await nav(/Cài đặt/).click();
+  await man(`Cài đặt (sắp có) ${cu}`, '[data-testid=coming]', `10-sap-co-${cu}`);
   const tran = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   ket.push(`tràn ngang ở ${cu}: ${tran}px`);
 }

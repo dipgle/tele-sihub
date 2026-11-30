@@ -272,47 +272,53 @@ fn khoi_lenh(c: &rusqlite::Connection) -> rusqlite::Result<Value> {
     Ok(json!({ "doc_duoc": true, "hang": hang }))
 }
 
-/// Ba khối đọc từ cơ sở dữ liệu của huba: `tin_den` · `runs` · `lenh`. Mỗi khối tự khai đọc được hay không.
+/// Mở cơ sở dữ liệu của huba CHỈ ĐỌC cho các màn của `huba ui` (Hoạt động · Kết nối). `Err` = lý do nói được với người xem.
 ///
-/// Mở CHỈ ĐỌC và kiểm tệp có thật trước: `Connection::open` trần sẽ TẠO một tệp rỗng ở đường dẫn sai, và lượt sau đọc tệp
-/// rỗng ấy thành «thiếu bảng» thay cho «chưa có cơ sở dữ liệu».
-pub fn khoi_db(db: &Path) -> Value {
-    let ca_ba = |ly_do: String| {
-        json!({
-            "tin_den": khong_doc_duoc(ly_do.clone()),
-            "runs": khong_doc_duoc(ly_do.clone()),
-            "lenh": khong_doc_duoc(ly_do),
-        })
-    };
+/// Kiểm tệp có thật trước: `Connection::open` trần sẽ TẠO một tệp rỗng ở đường dẫn sai, và lượt sau đọc tệp rỗng ấy thành
+/// «thiếu bảng» thay cho «chưa có cơ sở dữ liệu».
+pub fn mo_chi_doc(db: &Path) -> Result<rusqlite::Connection, String> {
     if !db.is_file() {
         crate::logging::warn(
             "ui_activity_db_missing",
             json!({ "path": db.display().to_string() }),
         );
-        return ca_ba(format!(
+        return Err(format!(
             "chưa có cơ sở dữ liệu {} — hubd chưa từng chạy với cấu hình này",
             db.display()
         ));
     }
-    let c = match rusqlite::Connection::open_with_flags(
+    let c = rusqlite::Connection::open_with_flags(
         db,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) {
-        Ok(c) => c,
-        Err(e) => {
-            crate::logging::warn(
-                "ui_activity_db_unreadable",
-                json!({ "path": db.display().to_string(), "err": e.to_string() }),
-            );
-            return ca_ba(format!("không mở được cơ sở dữ liệu {}: {e}", db.display()));
-        }
-    };
+    )
+    .map_err(|e| {
+        crate::logging::warn(
+            "ui_activity_db_unreadable",
+            json!({ "path": db.display().to_string(), "err": e.to_string() }),
+        );
+        format!("không mở được cơ sở dữ liệu {}: {e}", db.display())
+    })?;
     if let Err(e) = c.busy_timeout(std::time::Duration::from_secs(2)) {
         crate::logging::warn(
             "ui_activity_db_busy_timeout_failed",
             json!({ "err": e.to_string() }),
         );
     }
+    Ok(c)
+}
+
+/// Ba khối đọc từ cơ sở dữ liệu của huba: `tin_den` · `runs` · `lenh`. Mỗi khối tự khai đọc được hay không.
+pub fn khoi_db(db: &Path) -> Value {
+    let c = match mo_chi_doc(db) {
+        Ok(c) => c,
+        Err(ly_do) => {
+            return json!({
+                "tin_den": khong_doc_duoc(ly_do.clone()),
+                "runs": khong_doc_duoc(ly_do.clone()),
+                "lenh": khong_doc_duoc(ly_do),
+            })
+        }
+    };
     let khoi = |ten: &str, r: rusqlite::Result<Value>| {
         r.unwrap_or_else(|e| {
             crate::logging::warn(

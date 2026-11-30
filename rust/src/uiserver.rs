@@ -71,6 +71,9 @@ pub type ModelFn = Box<
 /// Cửa bật trang `huba accounts` (K6.5): trả URL có vé một lần, hoặc lời lỗi.
 pub type OpenPageFn = Box<dyn Fn() -> Result<String, String> + Send + Sync>;
 
+/// Cửa «Kiểm kết nối Telegram» (K7.8): hỏi `getMe` MỘT lần. Mã chạy thật gắn `telegram::health`; test gắn bản giả.
+pub type TelegramCheckFn = Box<dyn Fn() -> crate::adapters::Health + Send + Sync>;
+
 pub type SendFn = Box<dyn Fn(&serde_json::Value, &str) -> crate::ui_send::SendResult + Send + Sync>;
 
 /// Số kết quả gửi gần nhất được nhớ theo `client_id` (để bấm lặp/mạng retry không gõ hai lần). Trần cố định: bộ nhớ không phình.
@@ -95,11 +98,13 @@ pub struct UiState {
     accounts: RwLock<SessionsCache>,
     activity: RwLock<SessionsCache>,
     projects: RwLock<SessionsCache>,
+    connections: RwLock<SessionsCache>,
     stream_fn: RwLock<Option<StreamFn>>,
     send_fn: RwLock<Option<SendFn>>,
     lock_fn: RwLock<Option<LockFn>>,
     model_fn: RwLock<Option<ModelFn>>,
     open_page_fn: RwLock<Option<OpenPageFn>>,
+    telegram_check_fn: RwLock<Option<TelegramCheckFn>>,
     sends: std::sync::Mutex<SendBook>,
 }
 
@@ -138,11 +143,13 @@ impl UiState {
             accounts: RwLock::new(SessionsCache::default()),
             activity: RwLock::new(SessionsCache::default()),
             projects: RwLock::new(SessionsCache::default()),
+            connections: RwLock::new(SessionsCache::default()),
             stream_fn: RwLock::new(None),
             send_fn: RwLock::new(None),
             lock_fn: RwLock::new(None),
             model_fn: RwLock::new(None),
             open_page_fn: RwLock::new(None),
+            telegram_check_fn: RwLock::new(None),
             sends: std::sync::Mutex::new(SendBook::default()),
         })
     }
@@ -155,6 +162,14 @@ impl UiState {
     /// Gắn cửa bật trang `huba accounts` (mã chạy thật: [`bat_trang_tai_khoan`]; test gắn bản giả).
     pub fn set_open_page_provider(&self, f: OpenPageFn) {
         *self.open_page_fn.write().unwrap_or_else(|e| e.into_inner()) = Some(f);
+    }
+
+    /// Gắn cửa «Kiểm kết nối Telegram» (mã chạy thật: `telegram::health` — gọi `getMe` ra mạng; test gắn bản giả).
+    pub fn set_telegram_check_provider(&self, f: TelegramCheckFn) {
+        *self
+            .telegram_check_fn
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(f);
     }
 
     /// Gắn cửa đổi model/effort (mã chạy thật gắn `accounts::doi_model_effort`, `via = "ui"`; test gắn bản giả).
@@ -250,6 +265,31 @@ impl UiState {
 
     fn projects_json(&self) -> serde_json::Value {
         let c = self.projects.read().unwrap_or_else(|e| e.into_inner());
+        serde_json::json!({
+            "loading": c.tried_at_ms.is_none(),
+            "error": c.error,
+            "ok_at_ms": c.ok_at_ms,
+            "now_ms": now_ms(),
+            "data": c.data,
+        })
+    }
+
+    /// Ghi kết quả một lần làm mới dữ liệu màn «Kết nối» (K7.7). Lỗi GIỮ bản cũ.
+    pub fn put_connections(&self, r: Result<serde_json::Value, String>, now: i64) {
+        let mut c = self.connections.write().unwrap_or_else(|e| e.into_inner());
+        c.tried_at_ms = Some(now);
+        match r {
+            Ok(v) => {
+                c.data = Some(v);
+                c.ok_at_ms = Some(now);
+                c.error = None;
+            }
+            Err(e) => c.error = Some(e),
+        }
+    }
+
+    fn connections_json(&self) -> serde_json::Value {
+        let c = self.connections.read().unwrap_or_else(|e| e.into_inner());
         serde_json::json!({
             "loading": c.tried_at_ms.is_none(),
             "error": c.error,
@@ -472,6 +512,26 @@ fn route(state: &UiState, req: &Req) -> Resp {
                     }
                 };
             }
+            // K7.8 — phép dò DUY NHẤT của màn «Kết nối» đi ra mạng, và chỉ ở đây: sau Host + Origin + cookie, theo một cú
+            // bấm. Telegram từ chối (`ok:false`) là một KẾT QUẢ đo ⟹ vẫn 200; chỉ thiếu cửa mới là lỗi máy chủ.
+            if path == "/api/connections/telegram/check" {
+                let guard = state
+                    .telegram_check_fn
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner());
+                let Some(f) = guard.as_ref() else {
+                    return err_json(503, "chưa cấu hình cửa kiểm Telegram");
+                };
+                let h = f();
+                crate::logging::info(
+                    "ui_telegram_checked",
+                    serde_json::json!({ "ok": h.ok, "via": "ui" }),
+                );
+                return json_resp(
+                    200,
+                    serde_json::json!({ "data": { "ok": h.ok, "detail": h.detail } }),
+                );
+            }
             if let Some(ten) = path
                 .strip_prefix("/api/accounts/")
                 .and_then(|r| r.strip_suffix("/model"))
@@ -510,6 +570,13 @@ fn route(state: &UiState, req: &Req) -> Resp {
             200,
             "application/json",
             state.projects_json().to_string().into_bytes(),
+        );
+    }
+    if path == "/api/connections" {
+        return mk(
+            200,
+            "application/json",
+            state.connections_json().to_string().into_bytes(),
         );
     }
     if path == "/api/activity" {
@@ -1259,6 +1326,32 @@ pub fn serve(cfg: crate::config::Config, ui_dir: PathBuf, open: bool) -> anyhow:
         }
         st_da.put_projects(r, now_ms());
         std::thread::sleep(std::time::Duration::from_secs(30));
+    });
+    // K7.8: cấu hình đọc lại LÚC BẤM (token/chat vừa đổi trong huba.config.json thì kiểm đúng cái mới).
+    let cfg_tg = cfg.clone();
+    state.set_telegram_check_provider(Box::new(move || match cfg_hien_tai(&cfg_tg) {
+        Ok(c) => crate::telegram::health(&c),
+        Err(e) => crate::adapters::Health {
+            ok: false,
+            detail: format!("chưa kiểm được — không đọc lại được cấu hình: {e}"),
+        },
+    }));
+    // K7.7 màn «Kết nối»: hubd sống/chết, Telegram, MCP — đọc lại mỗi 15 giây, KHÔNG gọi mạng (từng khối tự khai «chưa đo»).
+    let cfg_kn = cfg.clone();
+    let st_kn = std::sync::Arc::clone(&state);
+    std::thread::spawn(move || loop {
+        let r = std::panic::catch_unwind(|| {
+            cfg_hien_tai(&cfg_kn).map(|c| crate::ui_connections::connections_json(&c))
+        })
+        .unwrap_or_else(|_| Err("việc đọc trạng thái kết nối bị panic".to_string()));
+        if let Err(e) = &r {
+            crate::logging::warn(
+                "ui_connections_refresh_failed",
+                serde_json::json!({ "err": e }),
+            );
+        }
+        st_kn.put_connections(r, now_ms());
+        std::thread::sleep(std::time::Duration::from_secs(15));
     });
     let cfg_usage = cfg.clone();
     let mut bo_nho = crate::usage::BoNho::default();
