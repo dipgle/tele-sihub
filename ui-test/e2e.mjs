@@ -164,9 +164,11 @@ async function chayEngine(ten, tc) {
   const w1 = await page.locator('.app-header').evaluate((e) => e.getBoundingClientRect().width);
   ca(P('6 thu gọn menu: header giữ nguyên chiều rộng'), Math.abs(w0 - w1) < 1, `${w0} → ${w1}`);
   await page.click('#collapse');
-  await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt' }).click(); // «Hoạt động» đã làm thật ở K7.2
-  await page.locator('[data-testid=coming]').waitFor({ timeout: 3000 }).catch(() => {});
-  ca(P('6b màn chưa làm hiện «sắp có»'), (await page.locator('[data-testid=coming]').count()) === 1);
+  // 30/11 (K7.14): cả 8 mục menu đã là màn THẬT ⟹ không mục nào còn nhãn «Sắp có», và mục làm sau cùng («Cài đặt») mở màn thật.
+  await page.getByRole('navigation').getByRole('link', { name: /Cài đặt/ }).click();
+  await page.locator('#cd-root').waitFor({ timeout: 5000 }).catch(() => {});
+  const navChu = (await page.getByRole('navigation').textContent()) || '';
+  ca(P('6b không mục menu nào còn «Sắp có»; «Cài đặt» mở màn thật (không phải thẻ giữ chỗ)'), !navChu.includes('Sắp có') && (await page.getByRole('navigation').getByRole('link').count()) === 8 && (await page.locator('[data-testid=coming]').count()) === 0 && (await page.locator('#cd-root').count()) === 1, navChu.replace(/\\s+/g, ' ').slice(0, 120));
   await page.getByRole('navigation').getByRole('link', { name: 'Phiên', exact: true }).click();
 
   // ── K3: Chat (đọc nội dung MỘT phiên) ──

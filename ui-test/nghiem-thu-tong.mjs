@@ -68,7 +68,7 @@ for (const [w, h, cu] of [[1440, 1000, 'rong'], [390, 844, 'hep']]) {
   await nav(/Kết nối/).click();
   await man(`Kết nối ${cu}`, '[data-testid=kn-hubd-tt]', `9-ket-noi-${cu}`);
   await nav(/Cài đặt/).click();
-  await man(`Cài đặt (sắp có) ${cu}`, '[data-testid=coming]', `10-sap-co-${cu}`);
+  await man(`Cài đặt ${cu}`, '[data-testid=cd-row]', `10-cai-dat-${cu}`);
   const tran = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   ket.push(`tràn ngang ở ${cu}: ${tran}px`);
 }

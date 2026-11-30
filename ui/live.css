@@ -57,6 +57,21 @@ details.steps[open]>summary{margin-bottom:4px}
 .kn-the h2{font-size:14px;margin:0 0 14px}.kn-the .meta{grid-template-columns:110px 1fr;gap:10px 14px}
 .kn-the .meta dd small{color:var(--muted)}.kn-the .actions{margin-top:16px}.kn-the .actions button{white-space:nowrap}
 .kn-the .notice{margin:14px 0 0;overflow-wrap:anywhere}
+/* Cài đặt (K7.14) */
+.cd-ghi-chu{font-size:12px;line-height:1.6;color:var(--muted);margin:14px 0 0;overflow-wrap:anywhere}
+#cd-root td{vertical-align:top}#cd-root td small{font-size:11px}#cd-root td code{overflow-wrap:anywhere}
+.cd-sua{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.cd-sua input,.cd-sua select{min-width:0;flex:1 1 180px;max-width:360px;padding:6px 8px;border:1px solid var(--line,#d5dcda);border-radius:6px;font:inherit}
+.cd-sua .actions,.cd-xac-nhan .actions{margin:0;padding:0;display:inline-flex;gap:8px}.cd-sua button,.cd-xac-nhan button,.cd-nut button{white-space:nowrap}
+.cd-xac-nhan{line-height:1.9;overflow-wrap:anywhere}
+#cd-root .table-footer{gap:12px}#cd-root .pager button,#cd-root .pager .current{white-space:nowrap}
+#cd-root .cd-nut{max-width:230px;min-width:64px;white-space:normal}#cd-root .cd-nut small{display:block;white-space:normal;overflow-wrap:anywhere}
+#cd-root td[data-testid=cd-gia-tri],#cd-root td[data-testid=cd-mac-dinh]{overflow-wrap:anywhere;max-width:320px}
+/* Màn hẹp: mỗi trường một khối xếp dọc — bảng 6 cột cuộn ngang thì ô sửa nằm ngoài mép. */
+@media(max-width:650px){#cd-root .table-footer{flex-wrap:wrap}#cd-root thead{display:none}
+#cd-root table{white-space:normal}#cd-root table,#cd-root tbody,#cd-root tr,#cd-root td{display:block;max-width:none}#cd-root tr{padding:10px 12px;border-bottom:1px solid var(--line)}
+#cd-root td{padding:3px 0;border:0}#cd-root td:first-child{color:var(--muted)}#cd-root td:first-child::before{content:"#"}
+#cd-root td[data-testid=cd-mac-dinh]::before{content:"Mặc định: ";color:var(--muted)}#cd-root td[data-testid=cd-ap-dung]::before{content:"Áp dụng: ";color:var(--muted)}
+#cd-root td[data-testid=cd-ap-dung] small{display:inline}#cd-root .cd-nut{max-width:none}.cd-sua input,.cd-sua select{max-width:none;flex-basis:100%}}
 .kn-ghi-chu{font-size:12px;line-height:1.6;color:var(--muted);margin:14px 0 0;overflow-wrap:anywhere}
 
 .composer-wrap{margin-top:16px}.composer-wrap .composer{margin-top:0}.send-result{margin:0 0 8px;overflow-wrap:anywhere}
