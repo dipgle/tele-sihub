@@ -11,7 +11,7 @@ const NAV = [
   ['chat', '◫', 'Chat'], ['sessions', '▦', 'Phiên'], ['reports', '▥', 'Báo cáo token'], ['accounts', '♙', 'Tài khoản & model'],
   ['connections', '⌁', 'Kết nối'], ['projects', '▱', 'Dự án'], ['activity', '≋', 'Hoạt động'], ['settings', '⚙', 'Cài đặt'],
 ];
-const LIVE = new Set(['sessions', 'chat', 'reports', 'accounts']); // màn đã làm thật; còn lại hiện «Sắp có»
+const LIVE = new Set(['sessions', 'chat', 'reports', 'accounts', 'activity']); // màn đã làm thật; còn lại hiện «Sắp có»
 const PAGE_SIZE = 10;
 const REFRESH_MS = 5000;
 const STALE_MS = 30000; // bản đệm cũ hơn mức này ⟹ gọi là «dữ liệu cũ» dù không có lỗi
@@ -400,6 +400,11 @@ function render() {
   if (id === 'accounts') {
     if (window.HubaAccounts) window.HubaAccounts.mount($('#main'));
     else $('#main').innerHTML = '<div class="page"><div class="notice error" role="alert" data-testid="notice">⚠ Không nạp được accounts.js — màn Tài khoản không chạy.</div></div>';
+    return;
+  }
+  if (id === 'activity') {
+    if (window.HubaActivity) window.HubaActivity.mount($('#main'));
+    else $('#main').innerHTML = '<div class="page"><div class="notice error" role="alert" data-testid="notice">⚠ Không nạp được activity.js — màn Hoạt động không chạy.</div></div>';
     return;
   }
   if (id === 'reports') {

@@ -93,6 +93,7 @@ pub struct UiState {
     sessions: RwLock<SessionsCache>,
     usage: RwLock<SessionsCache>,
     accounts: RwLock<SessionsCache>,
+    activity: RwLock<SessionsCache>,
     stream_fn: RwLock<Option<StreamFn>>,
     send_fn: RwLock<Option<SendFn>>,
     lock_fn: RwLock<Option<LockFn>>,
@@ -134,6 +135,7 @@ impl UiState {
             sessions: RwLock::new(SessionsCache::default()),
             usage: RwLock::new(SessionsCache::default()),
             accounts: RwLock::new(SessionsCache::default()),
+            activity: RwLock::new(SessionsCache::default()),
             stream_fn: RwLock::new(None),
             send_fn: RwLock::new(None),
             lock_fn: RwLock::new(None),
@@ -203,6 +205,31 @@ impl UiState {
             }
             Err(e) => c.error = Some(e),
         }
+    }
+
+    /// Ghi kết quả một lần làm mới dữ liệu màn «Hoạt động» (K7.1). Lỗi GIỮ bản cũ.
+    pub fn put_activity(&self, r: Result<serde_json::Value, String>, now: i64) {
+        let mut c = self.activity.write().unwrap_or_else(|e| e.into_inner());
+        c.tried_at_ms = Some(now);
+        match r {
+            Ok(v) => {
+                c.data = Some(v);
+                c.ok_at_ms = Some(now);
+                c.error = None;
+            }
+            Err(e) => c.error = Some(e),
+        }
+    }
+
+    fn activity_json(&self) -> serde_json::Value {
+        let c = self.activity.read().unwrap_or_else(|e| e.into_inner());
+        serde_json::json!({
+            "loading": c.tried_at_ms.is_none(),
+            "error": c.error,
+            "ok_at_ms": c.ok_at_ms,
+            "now_ms": now_ms(),
+            "data": c.data,
+        })
     }
 
     fn accounts_json(&self) -> serde_json::Value {
@@ -449,6 +476,13 @@ fn route(state: &UiState, req: &Req) -> Resp {
             200,
             "application/json",
             state.usage_json().to_string().into_bytes(),
+        );
+    }
+    if path == "/api/activity" {
+        return mk(
+            200,
+            "application/json",
+            state.activity_json().to_string().into_bytes(),
         );
     }
     if let Some(rest) = path.strip_prefix("/api/sessions/") {
@@ -1149,6 +1183,24 @@ pub fn serve(cfg: crate::config::Config, ui_dir: PathBuf, open: bool) -> anyhow:
             );
         }
         st_acc.put_accounts(r, now_ms());
+        std::thread::sleep(std::time::Duration::from_secs(15));
+    });
+    // K7.1 màn «Hoạt động»: đuôi nhật ký + tin đến + lượt hỏng, đọc lại mỗi 15 giây. Từng nguồn tự khai đọc được hay không
+    // (`ui_activity`), nên chỉ «không đọc lại được cấu hình» và panic mới là lỗi của cả lượt.
+    let cfg_hd = cfg.clone();
+    let st_hd = std::sync::Arc::clone(&state);
+    std::thread::spawn(move || loop {
+        let r = std::panic::catch_unwind(|| {
+            cfg_hien_tai(&cfg_hd).map(|c| crate::ui_activity::activity_json(&c))
+        })
+        .unwrap_or_else(|_| Err("việc đọc dữ liệu hoạt động bị panic".to_string()));
+        if let Err(e) = &r {
+            crate::logging::warn(
+                "ui_activity_refresh_failed",
+                serde_json::json!({ "err": e }),
+            );
+        }
+        st_hd.put_activity(r, now_ms());
         std::thread::sleep(std::time::Duration::from_secs(15));
     });
     let cfg_usage = cfg.clone();

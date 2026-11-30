@@ -170,12 +170,24 @@ reads the same snapshot `huba sessions` reads, so the two agree on the count.
   `Origin`, request body is capped at 1 MiB, and a path cannot climb out of `ui/`.
   The page ships a CSP (`default-src 'self'`, no scripts but its own files) and
   `frame-ancestors 'none'`.
-- **What it does today:** the session list with the machine's real sessions, search
-  and paging over the whole list, and three states that never lie — empty, normal, and
-  *data is stale* (a failed read keeps the last picture instead of drawing "0 sessions").
-- **What it does not do yet:** read one session's conversation (K3), send anything
-  (K4), or the account/token screens. Telegram remains the full command channel; this
-  is a read-only window while it grows.
+- **What it does today** (branch `ui/k5-token`, 2026-11-30 — each screen checked in real
+  Chromium + WebKit against this machine's real data, `ui-test/e2e*.mjs`):
+  **Phiên** — the session list, search and paging over the whole list ·
+  **Chat** — read one Claude session (messages, collapsed steps, the running step, the
+  final answer) and send one message into it ·
+  **Báo cáo token** — tokens per day / model / session / account from the CLIs' own logs ·
+  **Tài khoản & model** — accounts, checks, quota with its age, lock/unlock, model and
+  effort, and a button that opens the existing `huba accounts` page for add/login ·
+  **Hoạt động** — the tail of `logs/huba.log` (last 1 MiB; warnings and errors grouped by
+  event name), Telegram messages received and what became of them, failed cycles, recent
+  routes, and a JSON diagnostics export of whatever is filtered.
+  Every screen has the same three states that never lie — empty, normal, and *data is
+  stale* (a failed read keeps the last picture instead of drawing "0"); a source that
+  cannot be read says *chưa đo*, never 0.
+- **What it does not do yet:** **Kết nối**, **Dự án**, **Cài đặt** (menu shows *Sắp có*).
+  Sending from Chat has only been exercised against a fake send door in the browser
+  tests — typing into a real terminal from the UI has **not** been accepted on a live
+  session yet. Telegram remains the full command channel.
 
 ## Start with the machine — Linux (systemd --user)
 
