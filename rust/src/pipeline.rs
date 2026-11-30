@@ -19337,7 +19337,7 @@ fn execute_commands(db: &Db, cfg: &Config, adapter: &str, commands: &[ChannelCom
                     .arg
                     .split_once(char::is_whitespace)
                     .unwrap_or((&cmd.arg, ""));
-                let ack = match set_config_field(cfg, key.trim(), value) {
+                let ack = match set_config_field(cfg, key.trim(), value, "chat") {
                     Ok(msg) => {
                         format!("{msg}\n(daemon nạp lại theo mtime, có hiệu lực từ vòng kế)")
                     }
@@ -20441,7 +20441,15 @@ pub fn help_for_arg(cfg: &Config, arg: &str) -> String {
 /// glance. The type of the EXISTING value decides how the text is parsed, so
 /// `/set auto_handover.enabled false` cannot turn a bool into the string
 /// "false" and silently disable the check that reads it.
-pub fn set_config_field(cfg: &Config, dotted: &str, raw: &str) -> Result<String> {
+pub fn set_config_field(cfg: &Config, dotted: &str, raw: &str, via: &str) -> Result<String> {
+    // `config::save_edited` chép đè ba đường dẫn này bằng giá trị ĐANG CHẠY ⟹ trước 30/11 lệnh `/set db …` trả «⚙ đã đặt»
+    // trong khi tệp không đổi một byte. Từ chối bằng lời thay cho một câu xác nhận sai.
+    if crate::ui_settings::KHONG_GHI_DUOC.contains(&dotted.trim()) {
+        anyhow::bail!(
+            "'{}' là đường dẫn suy ra lúc chạy — sửa tệp cấu hình bằng tay rồi khởi động lại hubd",
+            dotted.trim()
+        );
+    }
     let mut root = crate::config::read_raw(cfg)?;
 
     let parts: Vec<&str> = dotted.split('.').filter(|p| !p.is_empty()).collect();
@@ -20495,7 +20503,7 @@ pub fn set_config_field(cfg: &Config, dotted: &str, raw: &str) -> Result<String>
 
     logging::info(
         "config_field_set",
-        json!({ "key": dotted, "value": next, "via": "chat" }),
+        json!({ "key": dotted, "value": next, "via": via }),
     );
     Ok(format!("⚙ đã đặt {dotted} = {next}"))
 }

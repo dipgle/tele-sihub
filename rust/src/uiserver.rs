@@ -74,6 +74,17 @@ pub type OpenPageFn = Box<dyn Fn() -> Result<String, String> + Send + Sync>;
 /// Cửa «Kiểm kết nối Telegram» (K7.8): hỏi `getMe` MỘT lần. Mã chạy thật gắn `telegram::health`; test gắn bản giả.
 pub type TelegramCheckFn = Box<dyn Fn() -> crate::adapters::Health + Send + Sync>;
 
+/// Cửa sửa MỘT trường cấu hình (K7.12): (khoá, giá trị, revision màn đã đọc) ⟹ (lời xác nhận, bản settings đọc LẠI).
+pub type SettingsFn = Box<
+    dyn Fn(
+            &str,
+            &serde_json::Value,
+            &str,
+        ) -> Result<(String, Option<serde_json::Value>), crate::ui_settings::Loi>
+        + Send
+        + Sync,
+>;
+
 pub type SendFn = Box<dyn Fn(&serde_json::Value, &str) -> crate::ui_send::SendResult + Send + Sync>;
 
 /// Số kết quả gửi gần nhất được nhớ theo `client_id` (để bấm lặp/mạng retry không gõ hai lần). Trần cố định: bộ nhớ không phình.
@@ -99,12 +110,14 @@ pub struct UiState {
     activity: RwLock<SessionsCache>,
     projects: RwLock<SessionsCache>,
     connections: RwLock<SessionsCache>,
+    settings: RwLock<SessionsCache>,
     stream_fn: RwLock<Option<StreamFn>>,
     send_fn: RwLock<Option<SendFn>>,
     lock_fn: RwLock<Option<LockFn>>,
     model_fn: RwLock<Option<ModelFn>>,
     open_page_fn: RwLock<Option<OpenPageFn>>,
     telegram_check_fn: RwLock<Option<TelegramCheckFn>>,
+    settings_fn: RwLock<Option<SettingsFn>>,
     sends: std::sync::Mutex<SendBook>,
 }
 
@@ -144,12 +157,14 @@ impl UiState {
             activity: RwLock::new(SessionsCache::default()),
             projects: RwLock::new(SessionsCache::default()),
             connections: RwLock::new(SessionsCache::default()),
+            settings: RwLock::new(SessionsCache::default()),
             stream_fn: RwLock::new(None),
             send_fn: RwLock::new(None),
             lock_fn: RwLock::new(None),
             model_fn: RwLock::new(None),
             open_page_fn: RwLock::new(None),
             telegram_check_fn: RwLock::new(None),
+            settings_fn: RwLock::new(None),
             sends: std::sync::Mutex::new(SendBook::default()),
         })
     }
@@ -297,6 +312,36 @@ impl UiState {
             "now_ms": now_ms(),
             "data": c.data,
         })
+    }
+
+    /// Ghi kết quả một lần đọc cấu hình cho màn «Cài đặt» (K7.11). Lỗi GIỮ bản cũ.
+    pub fn put_settings(&self, r: Result<serde_json::Value, String>, now: i64) {
+        let mut c = self.settings.write().unwrap_or_else(|e| e.into_inner());
+        c.tried_at_ms = Some(now);
+        match r {
+            Ok(v) => {
+                c.data = Some(v);
+                c.ok_at_ms = Some(now);
+                c.error = None;
+            }
+            Err(e) => c.error = Some(e),
+        }
+    }
+
+    fn settings_json(&self) -> serde_json::Value {
+        let c = self.settings.read().unwrap_or_else(|e| e.into_inner());
+        serde_json::json!({
+            "loading": c.tried_at_ms.is_none(),
+            "error": c.error,
+            "ok_at_ms": c.ok_at_ms,
+            "now_ms": now_ms(),
+            "data": c.data,
+        })
+    }
+
+    /// Gắn cửa sửa một trường cấu hình (mã chạy thật: `ui_settings::sua`, `via = "ui"`; test gắn bản giả).
+    pub fn set_settings_provider(&self, f: SettingsFn) {
+        *self.settings_fn.write().unwrap_or_else(|e| e.into_inner()) = Some(f);
     }
 
     fn accounts_json(&self) -> serde_json::Value {
@@ -514,6 +559,9 @@ fn route(state: &UiState, req: &Req) -> Resp {
             }
             // K7.8 — phép dò DUY NHẤT của màn «Kết nối» đi ra mạng, và chỉ ở đây: sau Host + Origin + cookie, theo một cú
             // bấm. Telegram từ chối (`ok:false`) là một KẾT QUẢ đo ⟹ vẫn 200; chỉ thiếu cửa mới là lỗi máy chủ.
+            if path == "/api/settings" {
+                return settings_route(state, req);
+            }
             if path == "/api/connections/telegram/check" {
                 let guard = state
                     .telegram_check_fn
@@ -572,6 +620,13 @@ fn route(state: &UiState, req: &Req) -> Resp {
             state.projects_json().to_string().into_bytes(),
         );
     }
+    if path == "/api/settings" {
+        return mk(
+            200,
+            "application/json",
+            state.settings_json().to_string().into_bytes(),
+        );
+    }
     if path == "/api/connections" {
         return mk(
             200,
@@ -595,6 +650,81 @@ fn route(state: &UiState, req: &Req) -> Resp {
         return text(404, "Không có đường API này");
     }
     serve_static(&state.ui_dir, path)
+}
+
+/// `POST /api/settings` thân `{"key": chuỗi, "value": bất kỳ, "revision": chuỗi}` (K7.12). Hàng rào (JSON · đủ ba trường)
+/// chạy TRƯỚC cửa ghi. Revision lệch và lời từ chối đều là 409 nhưng mang `code` riêng: màn phải nạp lại ở ca đầu, và chỉ
+/// hiện lời ở ca sau. Thành công ⟹ thay bản đệm NGAY bằng bản đọc lại từ tệp.
+fn settings_route(state: &UiState, req: &Req) -> Resp {
+    let is_json = req
+        .headers
+        .get("content-type")
+        .map(|c| {
+            c.split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("application/json")
+        })
+        .unwrap_or(false);
+    if !is_json {
+        return err_json(415, "Chỉ nhận application/json");
+    }
+    let Ok(body) = serde_json::from_slice::<serde_json::Value>(&req.body) else {
+        return err_json(400, "Thân không phải JSON");
+    };
+    let key = body
+        .get("key")
+        .and_then(|k| k.as_str())
+        .unwrap_or("")
+        .trim();
+    let revision = body.get("revision").and_then(|r| r.as_str()).unwrap_or("");
+    let Some(value) = body.get("value") else {
+        return err_json(400, "thiếu «value»");
+    };
+    if key.is_empty() || key.len() > 200 {
+        return err_json(400, "thiếu «key»");
+    }
+    if revision.is_empty() {
+        return err_json(
+            400,
+            "thiếu «revision» — màn phải gửi lại vân tay tệp nó đã đọc",
+        );
+    }
+    let guard = state.settings_fn.read().unwrap_or_else(|e| e.into_inner());
+    let Some(f) = guard.as_ref() else {
+        return err_json(503, "chưa cấu hình cửa sửa cấu hình");
+    };
+    match f(key, value, revision) {
+        Ok((msg, moi)) => {
+            if let Some(v) = &moi {
+                state.put_settings(Ok(v.clone()), now_ms());
+            }
+            json_resp(
+                200,
+                serde_json::json!({ "data": { "msg": msg, "settings": moi } }),
+            )
+        }
+        Err(crate::ui_settings::Loi::LechRevision(hien)) => json_resp(
+            409,
+            serde_json::json!({
+                "error": "tệp cấu hình đã đổi từ lúc màn đọc — chưa ghi gì",
+                "code": "lech_revision",
+                "revision": hien,
+                "data": null,
+            }),
+        ),
+        Err(crate::ui_settings::Loi::TuChoi(loi)) => {
+            crate::logging::warn(
+                "ui_settings_refused",
+                serde_json::json!({ "key": key, "err": loi, "via": "ui" }),
+            );
+            json_resp(
+                409,
+                serde_json::json!({ "error": loi, "code": "tu_choi", "data": null }),
+            )
+        }
+    }
 }
 
 fn json_resp(status: u16, v: serde_json::Value) -> Resp {
@@ -1327,6 +1457,36 @@ pub fn serve(cfg: crate::config::Config, ui_dir: PathBuf, open: bool) -> anyhow:
         st_da.put_projects(r, now_ms());
         std::thread::sleep(std::time::Duration::from_secs(30));
     });
+    // K7.11 màn «Cài đặt»: đọc lại tệp cấu hình mỗi 15 giây (ai đó `/set` từ Telegram thì màn thấy, kèm revision mới).
+    let cfg_cd = cfg.clone();
+    let st_cd = std::sync::Arc::clone(&state);
+    std::thread::spawn(move || loop {
+        let r = std::panic::catch_unwind(|| {
+            cfg_hien_tai(&cfg_cd).and_then(|c| crate::ui_settings::settings_json(&c))
+        })
+        .unwrap_or_else(|_| Err("việc đọc cấu hình bị panic".to_string()));
+        if let Err(e) = &r {
+            crate::logging::warn(
+                "ui_settings_refresh_failed",
+                serde_json::json!({ "err": e }),
+            );
+        }
+        st_cd.put_settings(r, now_ms());
+        std::thread::sleep(std::time::Duration::from_secs(15));
+    });
+    // K7.12: sửa một trường — đọc lại cấu hình LÚC BẤM, ghi qua `set_config_field` (via = "ui"), rồi đọc LẠI tệp cho màn.
+    let cfg_sua = cfg.clone();
+    // Hai cú bấm cùng lúc (hai tab) không được cùng qua bước so revision rồi ghi chồng lên nhau: so + ghi đi trong MỘT khoá.
+    let khoa_sua = std::sync::Mutex::new(());
+    state.set_settings_provider(Box::new(move |key, value, revision| {
+        let _giu = khoa_sua.lock().unwrap_or_else(|e| e.into_inner());
+        let hien_tai = cfg_hien_tai(&cfg_sua).map_err(crate::ui_settings::Loi::TuChoi)?;
+        let msg = crate::ui_settings::sua(&hien_tai, key, value, revision)?;
+        let moi = cfg_hien_tai(&cfg_sua)
+            .and_then(|c| crate::ui_settings::settings_json(&c))
+            .ok();
+        Ok((msg, moi))
+    }));
     // K7.8: cấu hình đọc lại LÚC BẤM (token/chat vừa đổi trong huba.config.json thì kiểm đúng cái mới).
     let cfg_tg = cfg.clone();
     state.set_telegram_check_provider(Box::new(move || match cfg_hien_tai(&cfg_tg) {

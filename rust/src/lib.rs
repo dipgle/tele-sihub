@@ -96,6 +96,7 @@ pub mod ui_activity;
 pub mod ui_connections;
 pub mod ui_projects;
 pub mod ui_send;
+pub mod ui_settings;
 pub mod uiserver;
 pub mod usage;
 pub mod verbs;
