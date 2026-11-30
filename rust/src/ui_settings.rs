@@ -34,31 +34,33 @@ pub fn kieu(v: &Value) -> &'static str {
 /// «Áp dụng khi nào» + chỗ đọc trong mã làm căn cứ (K7.13). Suy từ CHỖ ĐỌC, không đoán: hubd nạp lại tệp cấu hình khi mtime
 /// đổi ở đầu mỗi vòng (`bin/hubad.rs:410`), nên trường nào được đọc qua `cfg` trong vòng là «ngay»; trường chỉ đọc lúc khởi
 /// động là «khởi động lại»; trường chỉ đọc khi mở phiên là «phiên mới». Trường không có trong bảng ⟹ «chưa đo».
+pub const BANG_AP_DUNG: &[(&str, &str, &str)] = &[
+    ("poll_interval_sec", "ngay", "bin/hubad.rs:434"),
+    ("call.", "ngay", "sessions.rs:7851"),
+    ("auto_handover.", "ngay", "pipeline.rs:2325"),
+    ("auto_run.", "ngay", "pipeline.rs:3009"),
+    ("auto_unstick.", "ngay", "pipeline.rs:3644"),
+    ("confirm.timeout_sec", "ngay", "confirm.rs:238"),
+    ("confirm.delete_after_hours", "ngay", "telegram.rs:811"),
+    ("pin_following", "ngay", "pipeline.rs:681"),
+    ("tin_goc_workspace", "ngay", "accounts.rs:258"),
+    ("notify.macos_notification", "ngay", "bin/hubad.rs:63"),
+    ("workspace_root", "ngay", "accounts.rs:210"),
+    ("project_roots", "ngay", "ui_projects.rs:20"),
+    ("new_in_terminal", "phien_moi", "sessions.rs:10771"),
+    ("claude_cli", "phien_moi", "sessions.rs:5613"),
+    ("opencode_cli", "phien_moi", "accounts.rs:340"),
+    ("confirm.enabled", "khoi_dong_lai", "telegram.rs:1604"),
+    ("confirm.bot_token_env", "khoi_dong_lai", "telegram.rs:1612"),
+    ("confirm.chat_id_env", "khoi_dong_lai", "telegram.rs:1613"),
+    ("log_file", "khoi_dong_lai", "bin/hubad.rs:283"),
+    ("db", "khoi_dong_lai", "bin/hubad.rs:350"),
+    ("notify.file", "khoi_dong_lai", "bin/hubad.rs:47"),
+];
+
 pub fn ap_dung(key: &str) -> (&'static str, &'static str) {
-    const BANG: &[(&str, &str, &str)] = &[
-        ("poll_interval_sec", "ngay", "bin/hubad.rs:434"),
-        ("call.", "ngay", "sessions.rs:7851"),
-        ("auto_handover.", "ngay", "pipeline.rs:2325"),
-        ("auto_run.", "ngay", "pipeline.rs:3009"),
-        ("auto_unstick.", "ngay", "pipeline.rs:3644"),
-        ("confirm.timeout_sec", "ngay", "confirm.rs:238"),
-        ("confirm.delete_after_hours", "ngay", "telegram.rs:811"),
-        ("pin_following", "ngay", "pipeline.rs:681"),
-        ("tin_goc_workspace", "ngay", "accounts.rs:258"),
-        ("notify.macos_notification", "ngay", "bin/hubad.rs:63"),
-        ("workspace_root", "ngay", "accounts.rs:210"),
-        ("project_roots", "ngay", "ui_projects.rs:20"),
-        ("new_in_terminal", "phien_moi", "sessions.rs:10771"),
-        ("claude_cli", "phien_moi", "sessions.rs:5613"),
-        ("opencode_cli", "phien_moi", "accounts.rs:340"),
-        ("confirm.enabled", "khoi_dong_lai", "telegram.rs:1604"),
-        ("confirm.bot_token_env", "khoi_dong_lai", "telegram.rs:1634"),
-        ("confirm.chat_id_env", "khoi_dong_lai", "telegram.rs:1635"),
-        ("log_file", "khoi_dong_lai", "bin/hubad.rs:283"),
-        ("db", "khoi_dong_lai", "bin/hubad.rs:350"),
-        ("notify.file", "khoi_dong_lai", "bin/hubad.rs:47"),
-    ];
-    BANG.iter()
+    BANG_AP_DUNG
+        .iter()
         .find(|(k, _, _)| {
             if k.ends_with('.') {
                 key.starts_with(k)

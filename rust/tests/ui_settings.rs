@@ -232,6 +232,41 @@ fn bang_ap_dung_co_can_cu_va_truong_la_khong_doan() {
     }
 }
 
+#[test]
+fn bang_ap_dung_tro_dung_dong_ma_dang_doc_truong_ay() {
+    // Bảng mang `file:line` viết tay — nhãn TĨNH. Mã dịch chuyển vài dòng là căn cứ trỏ vào chỗ không liên quan mà không gì
+    // đỏ. Ca này mở đúng tệp, đúng dòng: dòng ấy phải nhắc tên trường (khoá mục `x.` ⟹ nhắc `x.`).
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    assert!(
+        huba::ui_settings::BANG_AP_DUNG.len() >= 20,
+        "bảng phải có nội dung để ca này đo được gì"
+    );
+    for (key, _, nguon) in huba::ui_settings::BANG_AP_DUNG {
+        let (tep, dong) = nguon
+            .rsplit_once(':')
+            .unwrap_or_else(|| panic!("{key}: căn cứ «{nguon}» không có dạng tệp:dòng"));
+        let n: usize = dong
+            .parse()
+            .unwrap_or_else(|_| panic!("{key}: «{dong}» không phải số dòng"));
+        let chu = std::fs::read_to_string(src.join(tep))
+            .unwrap_or_else(|e| panic!("{key}: không đọc được src/{tep}: {e}"));
+        let d = chu
+            .lines()
+            .nth(n - 1)
+            .unwrap_or_else(|| panic!("{key}: src/{tep} không có dòng {n}"));
+        let can = if key.ends_with('.') {
+            key.to_string()
+        } else {
+            key.rsplit('.').next().unwrap_or(key).to_string()
+        };
+        assert!(
+            d.contains(&can),
+            "{key}: src/{tep}:{n} phải nhắc «{can}», nhưng dòng ấy là: {}",
+            d.trim()
+        );
+    }
+}
+
 // ── K7.12 sửa một trường ───────────────────────────────────────────────────
 
 fn rev(c: &Config) -> String {

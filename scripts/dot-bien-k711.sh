@@ -32,6 +32,10 @@ cay ap_dung_khop_tien_to_bua src/ui_settings.rs \
   'key == *k' \
   'key.starts_with(k)' \
   bang_ap_dung_co_can_cu_va_truong_la_khong_doan
+cay can_cu_tro_lech_dong src/ui_settings.rs \
+  '("poll_interval_sec", "ngay", "bin/hubad.rs:434"),' \
+  '("poll_interval_sec", "ngay", "bin/hubad.rs:300"),' \
+  bang_ap_dung_tro_dung_dong_ma_dang_doc_truong_ay
 
 # ── ghi ──
 cay bo_so_revision src/ui_settings.rs \
