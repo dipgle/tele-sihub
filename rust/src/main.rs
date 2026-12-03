@@ -678,6 +678,25 @@ fn cmd_ke_nhiem(db: &Db, cfg: &Config, tty: &str) -> i32 {
         eprintln!("⚠ tty mới trùng tty của chính phiên cũ ({tty}) — không khai");
         return 1;
     }
+    let lock = std::fs::read_to_string(cfg.hub_home.join("data").join("hubd.lock")).ok();
+    if let Err(vi_sao) = huba::pipeline::hubd_doc_so(lock.as_deref(), |pid| {
+        huba::exec::run(
+            "kill",
+            &["-0", &pid.to_string()],
+            huba::exec::RunOpts {
+                timeout: Some(std::time::Duration::from_secs(5)),
+                ..Default::default()
+            },
+        )
+        .map(|o| o.ok())
+        .unwrap_or(false)
+    }) {
+        eprintln!(
+            "KHÔNG ĐO ĐƯỢC hubd đọc sổ ở {}: {vi_sao}. Chưa khai gì (đặt HUB_CONFIG trỏ cấu hình của hubd đang chạy).",
+            cfg.hub_home.display()
+        );
+        return 2;
+    }
     let now = chrono::Utc::now().timestamp();
     let ten = huba::sessions::shown(cu);
     match huba::pipeline::ghi_ke_nhiem(db, &cu.session_id, tty, &ten, now) {

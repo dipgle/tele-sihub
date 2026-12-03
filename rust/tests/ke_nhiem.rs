@@ -4,7 +4,9 @@
 //! còn hai phiên sống, phiên cũ bị bỏ lại 9–15 ngày. Luật an toàn khoá ở đây: **phiên kế nhiệm chưa lên
 //! thì KHÔNG BAO GIỜ đóng phiên cũ** — chuyển phiên hỏng mà đóng phiên cũ là mất cả hai.
 
-use huba::pipeline::{ke_nhiem_buoc, KeNhiemBuoc, KE_NHIEM_CHO_MOI_SEC, KE_NHIEM_CHO_RANH_SEC};
+use huba::pipeline::{
+    hubd_doc_so, ke_nhiem_buoc, KeNhiemBuoc, KE_NHIEM_CHO_MOI_SEC, KE_NHIEM_CHO_RANH_SEC,
+};
 
 #[test]
 fn ke_nhiem_da_len_va_cu_ranh_thi_dong() {
@@ -48,4 +50,15 @@ fn cu_da_tat_thi_roi_so() {
     for (moi, ranh) in [(true, true), (false, false)] {
         assert_eq!(ke_nhiem_buoc(5, false, moi, ranh), KeNhiemBuoc::CuDaTat);
     }
+}
+
+/// Khai chỉ được nói ✓ khi một hubd SỐNG đọc đúng sổ ấy (Ubuntu: `~/huba` ≠ `~/projects/huba`).
+#[test]
+fn khai_chi_khi_co_hubd_song_doc_so() {
+    assert_eq!(hubd_doc_so(Some("4242\n"), |p| p == 4242), Ok(4242));
+    // Ba hình dạng «không ai đọc» — mỗi cái phải là Err có lý do, không phải Ok.
+    assert!(hubd_doc_so(None, |_| true).is_err());
+    assert!(hubd_doc_so(Some("rác"), |_| true).is_err());
+    let chet = hubd_doc_so(Some("4242"), |_| false).unwrap_err();
+    assert!(chet.contains("4242"), "lý do phải nêu pid: {chet}");
 }

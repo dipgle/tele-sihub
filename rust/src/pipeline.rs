@@ -6704,9 +6704,43 @@ pub fn ke_nhiem_buoc(tuoi: i64, cu_con: bool, moi_len: bool, cu_ranh: bool) -> K
 }
 
 fn so_ke_nhiem(db: &Db) -> BTreeMap<String, KeNhiem> {
-    db.cursor_or_log(KE_NHIEM_KEY)
-        .and_then(|v| serde_json::from_str(&v).ok())
-        .unwrap_or_default()
+    let Some(v) = db.cursor_or_log(KE_NHIEM_KEY) else {
+        return BTreeMap::new();
+    };
+    // Sổ hỏng ≠ sổ rỗng: đọc ra rỗng mà không nói thì mọi lượt chuyển phiên đã khai biến mất im lặng.
+    serde_json::from_str(&v).unwrap_or_else(|e| {
+        logging::error(
+            "ke_nhiem_book_unreadable",
+            json!({ "err": e.to_string(), "effect": "coi như sổ rỗng — các lượt đã khai không được đóng" }),
+        );
+        BTreeMap::new()
+    })
+}
+
+/// hubd nào đọc sổ kế nhiệm ở `hub_home` này? Trả pid của hubd SỐNG, hoặc câu vì sao không có.
+///
+/// 🔴 `huba ke-nhiem` tìm cấu hình theo `cwd` TRƯỚC (`config::find_config`), và nó chạy từ cây của phiên cũ.
+/// Trên Ubuntu bản cài (`~/huba`) và cây mã (`~/projects/huba`) là hai `hub_home` — gọi từ cây mã thì sổ
+/// ghi vào `~/projects/huba/data`, nơi không hubd nào đọc: khai «✓» mà không bao giờ đóng. Nên khai chỉ
+/// được nói ✓ khi tệp khoá `data/hubd.lock` CẠNH sổ mang pid một hubd đang sống. THUẦN — `song` là phép
+/// đo `kill -0` ở chỗ gọi.
+pub fn hubd_doc_so(lock: Option<&str>, song: impl Fn(u32) -> bool) -> Result<u32, String> {
+    let Some(lock) = lock else {
+        return Err("không có data/hubd.lock — không hubd nào chạy ở hub_home này".into());
+    };
+    let Ok(pid) = lock.trim().parse::<u32>() else {
+        return Err(format!(
+            "data/hubd.lock không mang pid ('{}')",
+            lock.trim().chars().take(40).collect::<String>()
+        ));
+    };
+    if song(pid) {
+        Ok(pid)
+    } else {
+        Err(format!(
+            "hubd pid {pid} trong data/hubd.lock đã chết — sổ này không ai đọc"
+        ))
+    }
 }
 
 fn luu_so_ke_nhiem(db: &Db, so: &BTreeMap<String, KeNhiem>) -> Result<()> {
