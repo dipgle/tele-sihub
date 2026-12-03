@@ -345,6 +345,23 @@ pub struct Config {
     #[serde(default = "default_true")]
     pub tin_goc_workspace: bool,
 
+    /// Cửa sổ Terminal mà phiên CLI trong đó ĐÃ CHẾT (chỉ còn shell ở dấu nhắc) — huba TỰ ĐÓNG
+    /// sau bấy nhiêu phút đứng im. `0` = chỉ báo một lần, không đóng (luật cũ 03/09).
+    ///
+    /// Quang 03/12: *«tại sao rất nhiều cửa sổ terminal còn nguyên khi đã đóng phiên tự động»* ·
+    /// *«sau vài ngày lại còn phải đóng bằng tay»* — chọn «tự đóng sau N phút». Đồng hồ đặt lại mỗi
+    /// khi chữ trên màn cửa sổ ấy ĐỔI (có người đang dùng nó). Xem `pipeline::orphan_windows_tick`.
+    #[serde(default = "default_orphan_auto_close_min")]
+    pub orphan_auto_close_min: u64,
+
+    /// Chuyển phiên qua `acc-mo-vai.sh` (khai bằng `huba ke-nhiem`) ⟹ huba TỰ ĐÓNG phiên CŨ khi phiên
+    /// kế nhiệm đã chạy và phiên cũ rảnh. `false` = không đóng (phiên kế nhiệm tự lo như luật cũ).
+    ///
+    /// Quang 03/12 chọn «huba tự đóng phiên cũ»: đo cùng ngày, sdvi và ido-pm mỗi dự án còn HAI phiên
+    /// sống — phiên cũ bị bỏ lại 9–15 ngày. Xem `pipeline::ke_nhiem_tick`.
+    #[serde(default = "default_true")]
+    pub ke_nhiem_dong_phien_cu: bool,
+
     /// `host` → TÊN biến môi trường giữ mật khẩu `sudo` cho host ấy.
     ///
     /// Khoá `""` là **máy này**; các khoá còn lại khớp với host trong lệnh `ssh`.
@@ -413,6 +430,8 @@ impl Default for Config {
             claude_transcript_root: String::new(),
             new_in_terminal: true,
             tin_goc_workspace: true,
+            orphan_auto_close_min: default_orphan_auto_close_min(),
+            ke_nhiem_dong_phien_cu: true,
             // Rỗng = TẮT. Mặc định phải là tắt: bật một đường chạy `sudo` từ xa
             // là chuyện chủ máy phải cố ý khai, không phải thứ mọc sẵn.
             sudo_password_env: BTreeMap::new(),
@@ -766,6 +785,12 @@ where
 /// would walk straight out of the workspace and point the act stage at a repo
 /// nobody chose. Names are single path segments; anything else is refused.
 /// Root first, then `AI/` — see `project_dir`.
+/// 30 phút: đủ để chủ máy kịp thấy dòng báo và giữ cửa sổ lại (gõ vào là đồng hồ đặt lại), đủ ngắn để
+/// không còn cảnh «sau vài ngày phải đóng bằng tay» (Quang 03/12).
+pub fn default_orphan_auto_close_min() -> u64 {
+    30
+}
+
 fn default_true() -> bool {
     true
 }

@@ -6646,6 +6646,185 @@ pub fn defer_close_to_book(db: &Db, session: &crate::sessions::LiveSession, now:
     }
 }
 
+/// Sổ «phiên cũ chờ đóng khi kế nhiệm đã chạy»: id phiên CŨ → [`KeNhiem`].
+///
+/// 🔴 Quang 03/12 chọn «huba tự đóng phiên cũ». Đo cùng ngày: chuyển phiên qua `acc-mo-vai.sh` không
+/// có bước nào đóng phiên cũ — việc ấy là một câu luật dặn phiên KẾ NHIỆM tự làm, và nó thường không
+/// làm (sdvi, ido-pm mỗi dự án còn hai phiên sống, phiên cũ bỏ lại 9–15 ngày). Nay `acc-mo-vai.sh` khai
+/// bằng `huba ke-nhiem --tty <tty mới>` (CLI đo phiên gọi nó = phiên cũ), và [`ke_nhiem_tick`] đóng.
+pub const KE_NHIEM_KEY: &str = "ke_nhiem:cho_dong";
+
+/// Phiên kế nhiệm phải lên trong chừng này, không thì THÔI (và KHÔNG đóng phiên cũ — chuyển phiên hỏng).
+pub const KE_NHIEM_CHO_MOI_SEC: i64 = 2 * 3600;
+/// Phiên cũ phải rảnh (nhật ký đứng im) chừng này mới đóng — để nó viết xong lượt báo cuối của nó.
+pub const KE_NHIEM_CU_RANH_SEC: i64 = 180;
+/// Phiên cũ bận suốt chừng này sau khi kế nhiệm đã lên ⟹ thôi chờ, nói ra.
+pub const KE_NHIEM_CHO_RANH_SEC: i64 = 24 * 3600;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct KeNhiem {
+    /// tty của cửa sổ phiên MỚI (`ttys021`, đã bỏ `/dev/`).
+    pub y: String,
+    /// Lúc khai (epoch giây).
+    pub t: i64,
+    /// Tên phiên cũ để nói.
+    pub n: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeNhiemBuoc {
+    /// Phiên cũ đã tắt (tự thoát / bị kill) — rời sổ; cửa sổ của nó (nếu còn) là việc của bộ dò mồ côi.
+    CuDaTat,
+    Cho,
+    /// Kế nhiệm đã chạy + phiên cũ rảnh ⟹ giao sổ đóng.
+    Dong,
+    /// Thôi, KHÔNG đóng — kèm lý do để nói.
+    BoCuoc(&'static str),
+}
+
+/// Bước kế của MỘT mục sổ kế nhiệm. THUẦN — mọi phép đo đã làm ở chỗ gọi.
+pub fn ke_nhiem_buoc(tuoi: i64, cu_con: bool, moi_len: bool, cu_ranh: bool) -> KeNhiemBuoc {
+    if !cu_con {
+        return KeNhiemBuoc::CuDaTat;
+    }
+    if !moi_len {
+        return if tuoi >= KE_NHIEM_CHO_MOI_SEC {
+            KeNhiemBuoc::BoCuoc("phiên kế nhiệm không lên sau 2 giờ")
+        } else {
+            KeNhiemBuoc::Cho
+        };
+    }
+    if cu_ranh {
+        KeNhiemBuoc::Dong
+    } else if tuoi >= KE_NHIEM_CHO_RANH_SEC {
+        KeNhiemBuoc::BoCuoc("phiên cũ bận suốt 24 giờ sau khi kế nhiệm đã lên")
+    } else {
+        KeNhiemBuoc::Cho
+    }
+}
+
+fn so_ke_nhiem(db: &Db) -> BTreeMap<String, KeNhiem> {
+    db.cursor_or_log(KE_NHIEM_KEY)
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default()
+}
+
+fn luu_so_ke_nhiem(db: &Db, so: &BTreeMap<String, KeNhiem>) -> Result<()> {
+    let v = serde_json::to_string(so)?;
+    db.set_cursor(KE_NHIEM_KEY, &v)
+}
+
+/// Khai một lượt chuyển phiên (gọi từ CLI `huba ke-nhiem`).
+pub fn ghi_ke_nhiem(db: &Db, cu_id: &str, tty_moi: &str, ten_cu: &str, now: i64) -> Result<()> {
+    let mut so = so_ke_nhiem(db);
+    so.insert(
+        cu_id.to_string(),
+        KeNhiem {
+            y: tty_moi.trim_start_matches("/dev/").to_string(),
+            t: now,
+            n: ten_cu.to_string(),
+        },
+    );
+    luu_so_ke_nhiem(db, &so)
+}
+
+/// Mỗi vòng: phiên cũ nào đã có kế nhiệm chạy và đã rảnh ⟹ giao sổ đóng (gõ `/exit`, chờ thoát, đóng
+/// cửa sổ, báo «⏹ đã thoát») — ĐÚNG đường của `/close` và của bàn giao, không dựng đường thứ hai.
+pub fn ke_nhiem_tick(db: &Db, cfg: &Config, live: &crate::sessions::SessionsSnapshot, now: i64) {
+    let so = so_ke_nhiem(db);
+    if so.is_empty() {
+        return;
+    }
+    // Danh sách mù với một tài khoản nào đó ⟹ «không thấy phiên cũ» không nói được gì: chờ vòng sau.
+    if !live.blind.is_empty() {
+        return;
+    }
+    let mut moi = so.clone();
+    for (cu_id, k) in &so {
+        if !cfg.ke_nhiem_dong_phien_cu {
+            moi.remove(cu_id);
+            logging::info(
+                "ke_nhiem_tat",
+                json!({ "session": cu_id, "why": "ke_nhiem_dong_phien_cu = false" }),
+            );
+            continue;
+        }
+        let la_phien = |s: &&crate::sessions::LiveSession| {
+            !s.session_id.starts_with(crate::sessions::SHELL_ID_PREFIX)
+        };
+        let cu = live
+            .sessions
+            .iter()
+            .filter(la_phien)
+            .find(|s| &s.session_id == cu_id);
+        let ke = live
+            .sessions
+            .iter()
+            .filter(la_phien)
+            .find(|s| s.tty.trim_start_matches("/dev/") == k.y && &s.session_id != cu_id);
+        let cu_ranh = cu.is_some_and(|s| {
+            !s.working
+                && s.asking.is_none()
+                && crate::sessions::transcript_idle_seconds(cfg, &s.session_id)
+                    .is_some_and(|g| g >= KE_NHIEM_CU_RANH_SEC)
+        });
+        let noi = |chu: &str| {
+            if let Some(tg) = crate::telegram::inbox() {
+                if let Err(e) = tg.send_text(chu) {
+                    logging::error("ke_nhiem_say_failed", json!({ "err": e }));
+                }
+            }
+        };
+        match ke_nhiem_buoc(now - k.t, cu.is_some(), ke.is_some(), cu_ranh) {
+            KeNhiemBuoc::Cho => {}
+            KeNhiemBuoc::CuDaTat => {
+                moi.remove(cu_id);
+                logging::info("ke_nhiem_cu_da_tat", json!({ "session": cu_id }));
+            }
+            KeNhiemBuoc::Dong => {
+                moi.remove(cu_id);
+                let (Some(cu), Some(ke)) = (cu, ke) else {
+                    continue;
+                };
+                let ten_ke = crate::sessions::shown(ke);
+                if defer_close_to_book(db, cu, now) {
+                    logging::info(
+                        "ke_nhiem_dong_cu",
+                        json!({ "session": cu_id, "ke_nhiem": ke.session_id, "tty_moi": k.y }),
+                    );
+                    noi(&format!(
+                        "🔁 {} đã có phiên kế nhiệm {ten_ke} — huba đóng phiên cũ (gõ /exit, chờ thoát, đóng cửa sổ).",
+                        crate::sessions::shown(cu)
+                    ));
+                } else {
+                    noi(&format!(
+                        "⚠ {} đã có phiên kế nhiệm {ten_ke} nhưng huba không tìm thấy cửa sổ của phiên cũ để đóng — /close {} hoặc ⌘W ở máy.",
+                        crate::sessions::shown(cu),
+                        short_id(cu_id)
+                    ));
+                }
+            }
+            KeNhiemBuoc::BoCuoc(vi_sao) => {
+                moi.remove(cu_id);
+                logging::warn(
+                    "ke_nhiem_bo_cuoc",
+                    json!({ "session": cu_id, "tty_moi": k.y, "why": vi_sao }),
+                );
+                noi(&format!(
+                    "⚠ {} — {vi_sao}, nên huba KHÔNG đóng phiên cũ. Xem /session; muốn đóng thì /close {}.",
+                    k.n,
+                    short_id(cu_id)
+                ));
+            }
+        }
+    }
+    if moi != so {
+        if let Err(e) = luu_so_ke_nhiem(db, &moi) {
+            logging::error("ke_nhiem_book_not_saved", json!({ "err": e.to_string() }));
+        }
+    }
+}
+
 /// Ghi một cửa sổ vào sổ chờ đóng.
 /// `exit_sent_at`: mốc `/exit` THẬT SỰ đã được gõ, hoặc **0 nếu không biết chắc**.
 ///
@@ -6721,6 +6900,13 @@ fn save_closing(db: &Db, book: &BTreeMap<String, Closing>) {
 /// và nó mang theo mọi tin đáng đọc — đúng lý lẽ của `watch.rs`.
 pub const ORPHAN_SAID_KEY: &str = "orphan:said";
 
+/// tty → lần cuối huba THẤY một phiên CLI sống trên tab ấy. Mục rời sổ ngay khi tab biến mất khỏi
+/// bảng tab (cửa sổ đã đóng) — để một cửa sổ MỚI mở lại đúng số tty (luật 11b) không thừa hưởng nó.
+pub const ORPHAN_HOST_KEY: &str = "orphan:host";
+
+/// tty → [`MoCoi`]: cửa sổ mồ côi đang đếm giờ tự đóng (`Config::orphan_auto_close_min`).
+pub const ORPHAN_AUTO_KEY: &str = "orphan:auto";
+
 /// Bao lâu ngó một lượt. Thưa hơn hẳn nhịp 30 giây của `close_pending_tick`:
 /// không ai đang chờ một cửa sổ rác, và mỗi lượt là một `osascript` đọc màn của
 /// MỌI tab (đo 2026-08-16: 1,3 giây cho 11 tab) chen vào hàng đợi Apple Event
@@ -6769,17 +6955,95 @@ const EXITED_CLI_MARK: &str = "claude --resume ";
 /// `screen == None` ⟹ **không kết luận gì**. `None` là "lượt dò này không xin
 /// chữ", không phải "màn trống" (xem [`crate::keys::Tab::screen`]) — đọc nó
 /// thành "không có dấu" là dựng đúng cái bẫy `screen_of → None` của luật 13.
+///
+/// 🔴 **03/12 — thêm hai bằng chứng dương, vì bộ dò chưa từng thấy gì** (0 `orphan_windows_found` trong
+/// cả nhật ký): phiên bị GIẾT (kế nhiệm `kill <pid>` phiên cũ — luật chuyển phiên) không in
+/// `claude --resume`, nên dấu duy nhất là dòng shell in khi con chết (`zsh: terminated  claude …`,
+/// [`dau_cli_bi_giet`]) — hoặc `tung_co_phien`: huba ĐÃ THẤY một phiên CLI sống trên đúng tab này ở
+/// lượt trước, và tab chưa từng biến mất ở giữa (xem `ORPHAN_HOST_KEY`).
 pub fn is_orphan_window(
     tab: &crate::keys::Tab,
     live_ttys: &std::collections::BTreeSet<String>,
+    tung_co_phien: bool,
 ) -> bool {
-    if tab.busy || live_ttys.contains(&tab.tty) {
+    if tab.busy || tab.cli().is_some() || live_ttys.contains(&tab.tty) {
         return false;
     }
-    tab.screen.as_deref().is_some_and(|s| {
-        s.lines()
-            .any(|l| l.trim_start().starts_with(EXITED_CLI_MARK))
-    })
+    tung_co_phien
+        || tab.screen.as_deref().is_some_and(|s| {
+            s.lines().any(|l| {
+                let l = l.trim_start();
+                // 🔴 03/12, màn thật sau `kill -TERM`: claude mới in `claude --permission-mode auto
+                // --model opus --resume <id>` — CỜ đứng trước `--resume`, nên `starts_with(EXITED_CLI_MARK)`
+                // trượt. Vẫn neo ĐẦU DÒNG bằng `claude ` (câu văn nhắc lệnh giữa đoạn không tính).
+                l.starts_with(EXITED_CLI_MARK)
+                    || (l.starts_with("claude ") && l.contains(" --resume "))
+                    || dau_cli_bi_giet(l)
+            })
+        })
+}
+
+/// Dòng shell in ra khi một CLI trợ lý chết vì tín hiệu: `zsh: terminated  claude …` (SIGTERM — đúng
+/// `kill <pid>`), `zsh: killed …` (SIGKILL), `zsh: hangup …`. Chỉ nhận khi dòng MỞ ĐẦU bằng dấu ấy
+/// (cùng bài học với [`EXITED_CLI_MARK`]: một phiên đang BÀN về chuyện này chép nguyên dòng ấy vào
+/// giữa đoạn văn là chuyện thường) và nhắc đúng tên một CLI trợ lý.
+pub fn dau_cli_bi_giet(dong: &str) -> bool {
+    let d = dong.trim_start();
+    [
+        "zsh: terminated",
+        "zsh: killed",
+        "zsh: hangup",
+        "Terminated: 15",
+        "Killed: 9",
+    ]
+    .iter()
+    .any(|m| d.starts_with(m))
+        && ["claude", "opencode", "codex"]
+            .iter()
+            .any(|c| d.contains(c))
+}
+
+/// Tty nào đang có PHIÊN CLI sống — hàng cửa sổ trần (`win-<tty>`) KHÔNG tính.
+///
+/// 🔴 Gốc của «bộ dò mồ côi chưa từng thấy gì» (đo 03/12): `add_shell_windows` biến MỌI tab không có
+/// phiên thành một hàng `win-<tty>` trong `live.sessions`, nên tập «tty còn phiên» chứa luôn tty của
+/// chính cửa sổ mồ côi — và `is_orphan_window` trả `false` cho mọi cửa sổ, mọi lượt.
+pub fn live_cli_ttys(
+    sessions: &[crate::sessions::LiveSession],
+) -> std::collections::BTreeSet<String> {
+    sessions
+        .iter()
+        .filter(|s| crate::sessions::is_real_tty(&s.tty))
+        .filter(|s| !s.session_id.starts_with(crate::sessions::SHELL_ID_PREFIX))
+        .map(|s| s.tty.trim_start_matches("/dev/").to_string())
+        .collect()
+}
+
+/// Một cửa sổ mồ côi đang được đếm giờ để tự đóng: lúc bắt đầu đếm + băm chữ trên màn lúc ấy.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MoCoi {
+    pub t: i64,
+    pub h: u64,
+}
+
+/// Băm chữ trên màn — đổi chữ (có người gõ, có lệnh chạy) ⟹ đặt lại đồng hồ tự đóng.
+pub fn bam_man(screen: Option<&str>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    screen.unwrap_or("").trim_end().hash(&mut h);
+    h.finish()
+}
+
+/// Đồng hồ tự đóng của MỘT cửa sổ mồ côi sau lượt dò này. THUẦN.
+/// Trả (mục mới cho sổ, có tới hạn đóng chưa). `phut == 0` ⟹ không bao giờ tới hạn (chỉ báo).
+pub fn dong_ho_mo_coi(cu: Option<&MoCoi>, bam: u64, now: i64, phut: u64) -> (MoCoi, bool) {
+    let muc = match cu {
+        Some(c) if c.h == bam => c.clone(),
+        // Chưa đếm, hoặc màn đã ĐỔI (có người dùng cửa sổ ấy) ⟹ đếm lại từ đầu.
+        _ => MoCoi { t: now, h: bam },
+    };
+    let toi_han = phut > 0 && now - muc.t >= (phut as i64) * 60;
+    (muc, toi_han)
 }
 
 /// Mỗi 5 phút: cửa sổ nào còn đứng đó sau khi phiên của nó chết thì NÓI MỘT LẦN.
@@ -6824,17 +7088,44 @@ pub fn orphan_windows_tick(
             return;
         }
     };
-    let live_ttys: std::collections::BTreeSet<String> = live
-        .sessions
-        .iter()
-        .filter(|s| crate::sessions::is_real_tty(&s.tty))
-        .map(|s| s.tty.clone())
-        .collect();
+    let live_ttys = live_cli_ttys(&live.sessions);
+
+    // Sổ «tab này từng có phiên CLI sống»: ghi mọi tty đang có phiên, bỏ tty không còn tab nào.
+    let co_tab: std::collections::BTreeSet<&str> = tabs.iter().map(|t| t.tty.as_str()).collect();
+    let mut tung_co: BTreeMap<String, i64> = db
+        .cursor_or_log(ORPHAN_HOST_KEY)
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default();
+    let truoc_host = tung_co.clone();
+    tung_co.retain(|tty, _| co_tab.contains(tty.as_str()));
+    for tty in &live_ttys {
+        if co_tab.contains(tty.as_str()) {
+            tung_co.insert(tty.clone(), now);
+        }
+    }
+    if tung_co != truoc_host {
+        match serde_json::to_string(&tung_co) {
+            Ok(v) => {
+                if let Err(e) = db.set_cursor(ORPHAN_HOST_KEY, &v) {
+                    logging::error(
+                        "orphan_host_book_not_saved",
+                        json!({ "err": e.to_string() }),
+                    );
+                }
+            }
+            Err(e) => logging::error(
+                "orphan_host_book_not_encoded",
+                json!({ "err": e.to_string() }),
+            ),
+        }
+    }
 
     let mo_coi: Vec<&crate::keys::Tab> = tabs
         .iter()
-        .filter(|t| is_orphan_window(t, &live_ttys))
+        .filter(|t| is_orphan_window(t, &live_ttys, tung_co.contains_key(&t.tty)))
         .collect();
+
+    tu_dong_mo_coi(db, cfg, live, &mo_coi, now);
 
     let mut so_da_noi: BTreeMap<String, i64> = db
         .cursor_or_log(ORPHAN_SAID_KEY)
@@ -6886,9 +7177,15 @@ pub fn orphan_windows_tick(
         json!({ "moi": moi.iter().map(|t| &t.tty).collect::<Vec<_>>(),
                 "tong_mo_coi": mo_coi.len(), "tong_tab": tabs.len() }),
     );
+    let hen = match cfg.orphan_auto_close_min {
+        0 => "huba KHÔNG tự đóng (orphan_auto_close_min = 0)".to_string(),
+        n => format!(
+            "huba sẽ TỰ ĐÓNG sau {n} phút đứng im (gõ gì vào cửa sổ ấy là đếm lại; \
+             đổi: /set orphan_auto_close_min <phút>, 0 = chỉ báo)"
+        ),
+    };
     let text = format!(
-        "🧹 {} cửa sổ Terminal còn mở sau khi phiên của nó đã thoát — huba KHÔNG tự đóng \
-         (có thể anh đang giữ để gõ tiếp):\n\n{}\n\nCả danh sách: /web",
+        "🧹 {} cửa sổ Terminal còn mở sau khi phiên của nó đã thoát — {hen}:\n\n{}\n\nCả danh sách: /web",
         moi.len(),
         dong.join("\n")
     );
@@ -6897,7 +7194,101 @@ pub fn orphan_windows_tick(
             logging::error("orphan_say_failed", json!({ "err": e }));
         }
     }
-    let _ = cfg;
+}
+
+/// Đếm giờ + TỰ ĐÓNG cửa sổ mồ côi (Quang 03/12 «tự đóng sau N phút»).
+///
+/// Đóng bằng ĐÚNG đường của nút ⏹ / `/close win-<tty>` (`sessions::close_session` trên hàng cửa sổ
+/// trần: gõ `exit`, hoặc đóng thẳng tab đã chết) rồi giao sổ đóng — không dựng đường đóng thứ hai.
+fn tu_dong_mo_coi(
+    db: &Db,
+    cfg: &Config,
+    live: &crate::sessions::SessionsSnapshot,
+    mo_coi: &[&crate::keys::Tab],
+    now: i64,
+) {
+    let cu: BTreeMap<String, MoCoi> = db
+        .cursor_or_log(ORPHAN_AUTO_KEY)
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default();
+    let mut moi: BTreeMap<String, MoCoi> = BTreeMap::new();
+    for t in mo_coi {
+        let (muc, toi_han) = dong_ho_mo_coi(
+            cu.get(&t.tty),
+            bam_man(t.screen.as_deref()),
+            now,
+            cfg.orphan_auto_close_min,
+        );
+        if !toi_han {
+            moi.insert(t.tty.clone(), muc);
+            continue;
+        }
+        let hang = live.sessions.iter().find(|s| {
+            s.session_id.starts_with(crate::sessions::SHELL_ID_PREFIX)
+                && s.tty.trim_start_matches("/dev/") == t.tty
+        });
+        let Some(hang) = hang else {
+            // Không có hàng cửa sổ trần cho tab ấy ⟹ không có đường đóng chung — giữ đồng hồ, nói ra.
+            logging::warn(
+                "orphan_auto_close_no_row",
+                json!({ "tty": t.tty, "effect": "chưa đóng — lượt sau thử lại" }),
+            );
+            moi.insert(t.tty.clone(), muc);
+            continue;
+        };
+        let phut = (now - muc.t) / 60;
+        let ket = crate::sessions::close_session(cfg, hang);
+        let cau = match &ket {
+            Ok(crate::sessions::Closing::Exiting(w)) => {
+                remember_closing(db, &hang.session_id, *w, &crate::sessions::shown(hang), now, now);
+                format!("🧹 huba đóng cửa sổ {} — phiên CLI trong đó đã thoát, cửa sổ đứng im {phut} phút.", t.tty)
+            }
+            Ok(crate::sessions::Closing::Closed(_)) => {
+                format!("🧹 huba đã đóng cửa sổ {} — phiên CLI trong đó đã thoát, đứng im {phut} phút.", t.tty)
+            }
+            Ok(crate::sessions::Closing::Hidden(_)) => format!(
+                "🧹 Terminal không chịu đóng cửa sổ {} (phiên trong đó đã thoát) — huba đã ẩn nó; ⌘W khi anh ngồi máy.",
+                t.tty
+            ),
+            Ok(crate::sessions::Closing::Background) => String::new(),
+            Err(e) => {
+                // Hỏng thì GIỮ đồng hồ (đã tới hạn) ⟹ lượt sau thử lại; nói ra ở log.
+                logging::warn(
+                    "orphan_auto_close_failed",
+                    json!({ "tty": t.tty, "err": crate::logging::err_chain(e) }),
+                );
+                moi.insert(t.tty.clone(), muc);
+                continue;
+            }
+        };
+        logging::info(
+            "orphan_auto_closed",
+            json!({ "tty": t.tty, "session": hang.session_id, "idle_min": phut }),
+        );
+        if !cau.is_empty() {
+            if let Some(tg) = crate::telegram::inbox() {
+                if let Err(e) = tg.send_text(&cau) {
+                    logging::error("orphan_auto_close_say_failed", json!({ "err": e }));
+                }
+            }
+        }
+    }
+    if moi != cu {
+        match serde_json::to_string(&moi) {
+            Ok(v) => {
+                if let Err(e) = db.set_cursor(ORPHAN_AUTO_KEY, &v) {
+                    logging::error(
+                        "orphan_auto_book_not_saved",
+                        json!({ "err": e.to_string() }),
+                    );
+                }
+            }
+            Err(e) => logging::error(
+                "orphan_auto_book_not_encoded",
+                json!({ "err": e.to_string() }),
+            ),
+        }
+    }
 }
 
 fn luu_so_mo_coi(db: &Db, book: &BTreeMap<String, i64>) {
@@ -20455,10 +20846,20 @@ pub fn set_config_field(cfg: &Config, dotted: &str, raw: &str) -> Result<String>
             .ok_or_else(|| anyhow::anyhow!("không có mục '{key}' trong cấu hình"))?;
     }
     let leaf = parts[parts.len() - 1];
-    let current = node
-        .get(leaf)
-        .ok_or_else(|| anyhow::anyhow!("không có trường '{dotted}' trong cấu hình"))?
-        .clone();
+    // Trường CÓ trong `Config` nhưng chưa nằm trong tệp (thêm sau khi tệp được viết — serde điền mặc
+    // định lúc nạp) ⟹ lấy KIỂU từ giá trị mặc định. Không có thì `/set` từ chối mọi trường mới cho tới
+    // khi một route khác tình cờ ghi lại cả tệp (đo 03/12: `orphan_auto_close_min`). Gõ sai tên vẫn bị
+    // từ chối: mặc định cũng không có nó.
+    let mac_dinh = serde_json::to_value(Config::default()).unwrap_or(Value::Null);
+    let current = match node.get(leaf) {
+        Some(v) => v.clone(),
+        None => parts
+            .iter()
+            .try_fold(&mac_dinh, |n, k| n.get(*k))
+            .filter(|v| !v.is_null() && !v.is_object())
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("không có trường '{dotted}' trong cấu hình"))?,
+    };
 
     let next = match &current {
         Value::Bool(_) => match raw.trim().to_ascii_lowercase().as_str() {
@@ -20770,6 +21171,8 @@ pub fn run_once(db: &Db, cfg: &Config) -> Result<CycleSummary> {
     // đóng (Hà 2026-09-03). Dùng chung ảnh chụp `live` để "phiên nào còn sống"
     // trả lời từ đúng một nguồn — xem `orphan_windows_tick`.
     orphan_windows_tick(db, cfg, &live, now_sec);
+    // Phiên cũ đã có kế nhiệm chạy (khai qua `huba ke-nhiem`) và đã rảnh ⟹ giao sổ đóng (Quang 03/12).
+    ke_nhiem_tick(db, cfg, &live, now_sec);
     // Kết quả `/runin` đã chạy xong mà chưa gõ vào phiên được: gõ lại. Đặt
     // cạnh hai cái tick trên vì cùng một hình dạng việc — thứ hỏng vì Terminal
     // bận một lúc, không hỏng vì sai.

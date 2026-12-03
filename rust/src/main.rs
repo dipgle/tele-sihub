@@ -199,6 +199,16 @@ enum Command {
         /// chữ gửi — một tham số trong ngoặc kép; dài thì ghi tệp rồi gửi đường dẫn
         text: String,
     },
+    /// Khai chuyển phiên: phiên ĐANG GỌI (đo, không gõ) là phiên cũ; phiên mới chạy ở `--tty`.
+    /// hubd đóng phiên cũ khi phiên mới đã lên và phiên cũ rảnh ≥ 3 phút (`pipeline::ke_nhiem_tick`).
+    ///
+    /// Quang 03/12 «huba tự đóng phiên cũ» — `acc-mo-vai.sh` gọi lệnh này ngay sau khi mở cửa sổ
+    /// kế nhiệm. Thoát 0 đã khai · 1 tham số sai · 2 KHÔNG ĐO ĐƯỢC phiên gọi.
+    KeNhiem {
+        /// tty của cửa sổ phiên MỚI (`ttys021` hoặc `/dev/ttys021`)
+        #[arg(long)]
+        tty: String,
+    },
     /// Windows: ĐO trên máy thật trước khi tin bản Windows — bảng tiến trình,
     /// gõ + đọc console (cổ điển VÀ Windows Terminal), `claude --version`, tên
     /// thư mục nhật ký. Không cần cấu hình. Thoát 0 đạt hết · 1 có mục hỏng ·
@@ -344,6 +354,7 @@ fn real_main() -> Result<()> {
             std::process::exit(cmd_effort(&cfg, &level, session.as_deref()))
         }
         Command::Gui { session, text } => std::process::exit(cmd_gui(&cfg, &session, &text)),
+        Command::KeNhiem { tty } => std::process::exit(cmd_ke_nhiem(&db, &cfg, &tty)),
         // Đã xử lý TRƯỚC `config::load` (đầu `real_main`) — tới được đây là lỗi luồng.
         Command::WindowsTuKiem { .. } | Command::LinuxTuKiem => Err(anyhow::anyhow!(
             "lệnh tự kiểm phải được xử lý trước khi nạp cấu hình"
@@ -647,6 +658,45 @@ fn cmd_gui(cfg: &Config, session: &str, text: &str) -> i32 {
     }
     println!("{den_ten}: {cau}");
     ma
+}
+
+/// `huba ke-nhiem --tty <tty>` — xem doc-comment của `Command::KeNhiem`.
+fn cmd_ke_nhiem(db: &Db, cfg: &Config, tty: &str) -> i32 {
+    let tty = tty.trim().trim_start_matches("/dev/");
+    if !huba::sessions::is_real_tty(tty) {
+        eprintln!("⚠ '{tty}' không phải một tty cửa sổ thật (vd ttys021)");
+        return 1;
+    }
+    let snap = huba::sessions::snapshot(cfg);
+    let Some(cu) = huba::sessions::session_of_this_terminal(&snap.sessions) else {
+        eprintln!(
+            "KHÔNG ĐO ĐƯỢC phiên đang gọi — chạy lệnh này TỪ BÊN TRONG phiên cũ (Bash của nó). Chưa khai gì."
+        );
+        return 2;
+    };
+    if cu.tty.trim_start_matches("/dev/") == tty {
+        eprintln!("⚠ tty mới trùng tty của chính phiên cũ ({tty}) — không khai");
+        return 1;
+    }
+    let now = chrono::Utc::now().timestamp();
+    let ten = huba::sessions::shown(cu);
+    match huba::pipeline::ghi_ke_nhiem(db, &cu.session_id, tty, &ten, now) {
+        Ok(()) => {
+            logging::info(
+                "ke_nhiem_khai",
+                serde_json::json!({ "session": cu.session_id, "tty_moi": tty }),
+            );
+            println!(
+                "✓ huba sẽ đóng {ten} khi phiên mới ở {tty} đã chạy và {ten} rảnh ≥ {} phút",
+                huba::pipeline::KE_NHIEM_CU_RANH_SEC / 60
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("⚠ không ghi được sổ kế nhiệm: {e}");
+            2
+        }
+    }
 }
 
 /// `huba handover [id] [-a acc] [--no-switch]` — xem doc-comment của
