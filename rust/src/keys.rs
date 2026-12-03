@@ -5624,6 +5624,11 @@ fn unwrap_terminal_wrap(span: &str) -> Option<String> {
 /// `at_question` là câu ĐANG MỞ (0 là câu đầu), đọc từ màn bằng
 /// [`cursor_on`] — không đếm phím đã bấm, vì chủ máy có thể vừa tự bấm.
 pub fn submit_plan(screen: &str, at_question: usize) -> Option<Vec<Vec<String>>> {
+    submit_plan_for(screen, at_question, WRITE_CARRIES_CR)
+}
+
+/// [`submit_plan`] cho một luật nền tự khai — xem [`WRITE_CARRIES_CR`].
+pub fn submit_plan_for(screen: &str, at_question: usize, kem_cr: bool) -> Option<Vec<Vec<String>>> {
     if !has_submit(screen) {
         return None;
     }
@@ -5633,7 +5638,13 @@ pub fn submit_plan(screen: &str, at_question: usize) -> Option<Vec<Vec<String>>>
     let questions = ask_table(screen).map(|t| t.answered.len()).unwrap_or(1);
     let steps = questions.saturating_sub(at_question).max(1);
     let enter = || vec!["enter".to_string()];
-    let rights: Vec<String> = std::iter::repeat_n("right".to_string(), steps).collect();
+    let mut rights: Vec<String> = std::iter::repeat_n("right".to_string(), steps).collect();
+    // Phím rời: `enter` mở đầu sẽ LẬT ô đang đứng mà không lượt nào trả lại —
+    // chỉ mũi tên tới Submit rồi một Enter. Xem [`WRITE_CARRIES_CR`].
+    if !kem_cr {
+        rights.push("enter".to_string());
+        return Some(vec![rights]);
+    }
     Some(vec![enter(), rights, enter()])
 }
 
@@ -5717,6 +5728,17 @@ fn is_item_line(l: &str) -> bool {
     })
 }
 
+/// Mỗi lượt ghi của [`press_writes`] có tự kèm một CR không.
+///
+/// 🔴 Hà 2026-12-03 (máy Ubuntu, phiên `zkey`): *"bấm 4 mà mục 1 vẫn bị tích"*.
+/// macOS: CÓ — `do script` luôn kèm CR (luật 13), nên [`nav_plan`] và
+/// [`submit_plan`] xếp BA lượt cho các cú lật thừa triệt tiêu nhau. tmux
+/// (`keys_tmux`) và console Windows (`keys_win`): KHÔNG — phím rời, mỗi phím một
+/// sự kiện. Chạy kế hoạch ba lượt ở đó thì cú `enter` mở đầu lật ô đang đứng và
+/// không lượt nào trả lại: nhật ký 03/12 ghi `flipped=[1,3]` · `[1,4]` năm lần
+/// liền. Kế hoạch nào dựng theo luật CR phải hỏi hằng này, không tự giả định.
+pub const WRITE_CARRIES_CR: bool = cfg!(target_os = "macos");
+
 /// Đây có phải hộp CHỌN NHIỀU không — nhận bằng ô `[ ]` / `[✓]` trên nhãn.
 ///
 /// 🔴 Hà 2026-08-17: *"Mà chèn [] là tương ứng chọn được nhiều à"*. Đúng, và nó
@@ -5765,6 +5787,12 @@ pub fn is_checkbox_list(screen: &str) -> bool {
 /// Cửa an toàn giữ nguyên: dòng chân phải khai `↑/↓ to navigate` — chính TUI nói
 /// mũi tên chỉ di chuyển. Không có dòng ấy ⟹ `None`, chỗ gọi giữ đường cũ.
 pub fn nav_plan(screen: &str, target_line: usize) -> Option<Vec<Vec<String>>> {
+    nav_plan_for(screen, target_line, WRITE_CARRIES_CR)
+}
+
+/// [`nav_plan`] cho một luật nền tự khai — để bài kiểm chạy được luật của CẢ HAI
+/// nền trên bất kỳ máy nào.
+pub fn nav_plan_for(screen: &str, target_line: usize, kem_cr: bool) -> Option<Vec<Vec<String>>> {
     if !screen.contains("to navigate") {
         return None;
     }
@@ -5807,7 +5835,14 @@ pub fn nav_plan(screen: &str, target_line: usize) -> Option<Vec<Vec<String>>> {
         return Some(vec![enter()]);
     }
     let key = if delta > 0 { "down" } else { "up" };
-    let arrows: Vec<String> = std::iter::repeat_n(key.to_string(), delta.unsigned_abs()).collect();
+    let mut arrows: Vec<String> =
+        std::iter::repeat_n(key.to_string(), delta.unsigned_abs()).collect();
+    // Phím rời (tmux · console): không CR nào phải triệt tiêu ⟹ dãy THẬT, k mũi
+    // tên rồi một Enter, như tay người bấm — xem [`WRITE_CARRIES_CR`].
+    if !kem_cr {
+        arrows.push("enter".to_string());
+        return Some(vec![arrows]);
+    }
     Some(vec![enter(), arrows, enter()])
 }
 
@@ -5918,6 +5953,11 @@ pub fn bare_item_keys(screen: &str, n: usize) -> Option<Vec<String>> {
 /// `None` khi màn không phải hộp checkbox hoặc không thấy mục ấy — chỗ gọi giữ
 /// đường cũ (gõ thẳng con số), thứ vẫn đúng cho hộp chọn một.
 pub fn checkbox_plan(screen: &str, n: usize) -> Option<Vec<Vec<String>>> {
+    checkbox_plan_for(screen, n, WRITE_CARRIES_CR)
+}
+
+/// [`checkbox_plan`] cho một luật nền tự khai — xem [`WRITE_CARRIES_CR`].
+pub fn checkbox_plan_for(screen: &str, n: usize, kem_cr: bool) -> Option<Vec<Vec<String>>> {
     if !is_checkbox_list(screen) {
         return None;
     }
@@ -5926,7 +5966,7 @@ pub fn checkbox_plan(screen: &str, n: usize) -> Option<Vec<Vec<String>>> {
         t.split_once('.')
             .is_some_and(|(num, _)| num.trim().parse::<usize>() == Ok(n))
     })?;
-    nav_plan(screen, target)
+    nav_plan_for(screen, target, kem_cr)
 }
 
 pub fn parse_choices(screen: &str) -> Vec<(usize, String)> {

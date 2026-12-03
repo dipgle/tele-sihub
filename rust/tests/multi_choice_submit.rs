@@ -12,7 +12,15 @@
 //! bật/tắt thừa tự triệt tiêu nhau. Xem `keys::press_writes` để có cả năm phép
 //! đo trên hộp thật.
 
-use huba::keys::{checkbox_plan, submit_plan};
+// Mọi kế hoạch trong tệp này được ĐO trên macOS (`do script` kèm CR mỗi lượt) —
+// nên khoá chúng theo luật ấy, trên máy nào chạy bài cũng vậy. Luật phím rời
+// (tmux · console) khoá ở `tests/hop_chon_nhieu_phim_roi.rs`.
+fn checkbox_plan(screen: &str, n: usize) -> Option<Vec<Vec<String>>> {
+    huba::keys::checkbox_plan_for(screen, n, true)
+}
+fn submit_plan(screen: &str, at: usize) -> Option<Vec<Vec<String>>> {
+    huba::keys::submit_plan_for(screen, at, true)
+}
 use huba::pipeline::{render_session_data, SessionData};
 
 /// ✅ phải bám ngay tại dòng `Submit` — nếu không, hộp chọn nhiều không có
@@ -286,7 +294,7 @@ const MAN_THAT: &str = include_str!("fixtures/man-hop-chon-hai-con-tro.txt");
 
 #[test]
 fn man_that_hai_con_tro_van_di_duoc_toi_muc_3() {
-    let plan = huba::keys::checkbox_plan(MAN_THAT, 3)
+    let plan = checkbox_plan(MAN_THAT, 3)
         .expect("phải dựng được kế hoạch — trả None là rơi về gõ số trần");
     // Con trỏ ở mục 1, đích là mục 3 ⇒ ba lượt: enter · ↓↓ · enter
     assert_eq!(
@@ -302,7 +310,7 @@ fn man_that_hai_con_tro_van_di_duoc_toi_muc_3() {
 
 #[test]
 fn man_that_muc_1_la_cho_dang_dung_nen_chi_mot_luot() {
-    let plan = huba::keys::checkbox_plan(MAN_THAT, 1).expect("phải dựng được kế hoạch");
+    let plan = checkbox_plan(MAN_THAT, 1).expect("phải dựng được kế hoạch");
     assert_eq!(
         plan,
         vec![vec!["enter".to_string()]],
@@ -317,7 +325,7 @@ fn man_that_di_len_khi_dich_o_tren() {
     let doi = MAN_THAT
         .replace("❯ 1. [✔]", "  1. [✔]")
         .replace("  4. [ ]", "❯ 4. [ ]");
-    let plan = huba::keys::checkbox_plan(&doi, 2).expect("phải dựng được kế hoạch");
+    let plan = checkbox_plan(&doi, 2).expect("phải dựng được kế hoạch");
     assert_eq!(
         plan,
         vec![
@@ -334,7 +342,7 @@ fn man_khong_phai_hop_checkbox_thi_van_tra_none() {
     // CHIỀU NGƯỢC: cổng phải biết IM. Không có ô `[ ]` thì đây là hộp chọn MỘT,
     // và đường gõ số trần vẫn đúng cho nó — `checkbox_plan` không được lấn sang.
     let man = "❯ 1. Phương án A\n  2. Phương án B\nEnter to select · ↑/↓ to navigate\n";
-    assert!(huba::keys::checkbox_plan(man, 2).is_none());
+    assert!(checkbox_plan(man, 2).is_none());
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -382,7 +390,7 @@ fn bare_item_keys_tu_muc_4_toi_muc_5_chi_mot_mui_ten() {
 #[test]
 fn bare_item_keys_khac_nav_plan_o_cho_khong_co_enter_dem() {
     let bare = huba::keys::bare_item_keys(MAN_THAT, 3).expect("dãy phím");
-    let qua_do_script = huba::keys::checkbox_plan(MAN_THAT, 3).expect("kế hoạch");
+    let qua_do_script = checkbox_plan(MAN_THAT, 3).expect("kế hoạch");
     assert_eq!(
         bare,
         vec!["down", "down", "enter"]
