@@ -104,6 +104,7 @@ pub fn tell(cfg: &Config, text: &str) -> Result<(), String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()
+        .map(crate::http_tele::Khach::boc)
         .map_err(|e| e.to_string())?;
     let r = client
         .post(format!("https://api.telegram.org/bot{token}/sendMessage"))
@@ -198,7 +199,7 @@ pub fn ask(cfg: &Config, what: &str) -> Verdict {
         .timeout(Duration::from_secs(30))
         .build()
     {
-        Ok(c) => c,
+        Ok(c) => crate::http_tele::Khach::boc(c),
         Err(e) => return Verdict::Unavailable(e.to_string()),
     };
     let api = |m: &str| format!("https://api.telegram.org/bot{token}/{m}");
@@ -344,7 +345,7 @@ pub fn ask(cfg: &Config, what: &str) -> Verdict {
 /// với vòng đọc nào: luật 1 vẫn nguyên.
 #[allow(clippy::too_many_arguments)]
 fn confirm_poll(
-    client: &reqwest::blocking::Client,
+    client: &crate::http_tele::Khach,
     api: &dyn Fn(&str) -> String,
     nonce: &str,
     chat_id: &str,
@@ -426,7 +427,7 @@ fn confirm_poll(
 }
 
 /// `update_id` kế tiếp cần đọc, tính từ những gì Telegram còn đang giữ.
-fn watermark(client: &reqwest::blocking::Client, url: &str) -> anyhow::Result<i64> {
+fn watermark(client: &crate::http_tele::Khach, url: &str) -> anyhow::Result<i64> {
     let v: Value = client
         .get(crate::telegram::url_get_updates(url, -1, 0))
         .send()?

@@ -1315,6 +1315,7 @@ pub fn probe_token(token: &str) -> Result<(String, Option<(i64, String)>), Strin
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(15))
         .build()
+        .map(crate::http_tele::Khach::boc)
         .map_err(|e| logging::redact(&e.to_string()))?;
     let call = |method: &str| -> Result<Value, String> {
         client
@@ -2065,7 +2066,7 @@ pub fn health(cfg: &Config) -> crate::adapters::Health {
         .timeout(Duration::from_secs(10))
         .build()
     {
-        Ok(c) => c,
+        Ok(c) => crate::http_tele::Khach::boc(c),
         Err(e) => {
             return crate::adapters::Health {
                 ok: false,
@@ -2571,8 +2572,8 @@ impl Inbox {
     /// kết nối đã mở cho lượt sau.
     ///
     /// Dựng hỏng thì KHÔNG nhớ cái hỏng — lượt sau dựng lại, và nói ra mỗi lần.
-    fn client(&self) -> Option<reqwest::blocking::Client> {
-        static CHUNG: std::sync::Mutex<Option<reqwest::blocking::Client>> =
+    fn client(&self) -> Option<crate::http_tele::Khach> {
+        static CHUNG: std::sync::Mutex<Option<crate::http_tele::Khach>> =
             std::sync::Mutex::new(None);
         let mut g = CHUNG.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = g.as_ref() {
@@ -2585,6 +2586,7 @@ impl Inbox {
             .tcp_keepalive(Duration::from_secs(30))
             .pool_idle_timeout(Duration::from_secs(90))
             .build()
+            .map(crate::http_tele::Khach::boc)
             .map_err(|e| logging::error("telegram_client_failed", json!({ "err": e.to_string() })))
             .ok()?;
         *g = Some(c.clone());
@@ -2596,7 +2598,7 @@ impl Inbox {
     /// bên ngoài — đúng chỗ Hà mắc 2026-08-12 khi đổi bot: gõ `/start` mà im, và
     /// mọi giả thuyết (token sai · chưa khởi động lại · chat_id lệch) đều nghe
     /// hợp lý như nhau. Chỉ tên công khai của bot, không bao giờ token (luật §4).
-    fn hoi_ten_bot(&self, client: &reqwest::blocking::Client) {
+    fn hoi_ten_bot(&self, client: &crate::http_tele::Khach) {
         match client
             .get(self.api("getMe"))
             .send()
@@ -2797,7 +2799,7 @@ impl Inbox {
     /// Bỏ nó ở đây thì chỉ còn lượt khởi động sau mới cứu được — nên hàng đợi
     /// **không có trần** và không bao giờ vứt bớt; cái nó có là một tiếng kêu khi
     /// dài bất thường.
-    fn hand_off(&self, client: &reqwest::blocking::Client, u: &Value) {
+    fn hand_off(&self, client: &crate::http_tele::Khach, u: &Value) {
         if self.inline.load(Ordering::SeqCst) {
             self.xu_ly(client, u);
             return;
@@ -2904,7 +2906,7 @@ impl Inbox {
     /// tệp, tin người lạ, tin quá cũ…) thì khép `xong` ngay ở đây; update nào
     /// sinh lệnh thì để lô chạy khép (`pipeline::execute_telegram_commands`) —
     /// khép ở đây là khép một lệnh còn nằm trong hàng bộ nhớ, đúng chỗ hở cũ.
-    fn xu_ly(&self, client: &reqwest::blocking::Client, u: &Value) {
+    fn xu_ly(&self, client: &crate::http_tele::Khach, u: &Value) {
         let id = u.get("update_id").and_then(Value::as_i64);
         TIN_DANG_XU_LY.with(|c| c.set(id.map(|i| (i, false))));
         self.handle_update(client, u);
@@ -2914,7 +2916,7 @@ impl Inbox {
         }
     }
 
-    fn handle_update(&self, client: &reqwest::blocking::Client, u: &Value) {
+    fn handle_update(&self, client: &crate::http_tele::Khach, u: &Value) {
         // 🔴 Hà 2026-08-14: *"Gửi 1 lúc huba mới nhận được"* · *"sao tự nhiên
         // phản hồi rất chậm với tele"*. Trước dòng này, câu ấy KHÔNG trả lời
         // được bằng log: huba chỉ ghi lúc nó xếp lệnh vào hàng, không ghi tin
@@ -4515,7 +4517,7 @@ mod tests {
         let mut so = None;
         let u = tin(901, 1, "Trả lời: chọn B", chrono::Utc::now().timestamp());
         assert!(i.nhan_mot(&mut so, &u));
-        i.xu_ly(&reqwest::blocking::Client::new(), &u);
+        i.xu_ly(&crate::http_tele::Khach::new(), &u);
         let hang = i.drain();
         assert_eq!(
             hang.len(),
@@ -4554,7 +4556,7 @@ mod tests {
         let mut so = None;
         let u = tin(902, 2, "/shot", chrono::Utc::now().timestamp());
         assert!(i.nhan_mot(&mut so, &u));
-        i.xu_ly(&reqwest::blocking::Client::new(), &u);
+        i.xu_ly(&crate::http_tele::Khach::new(), &u);
         assert!(i.drain().is_empty(), "tin người lạ không được thành lệnh");
         assert_eq!(buoc(&i, 902).as_deref(), Some("xong"));
     }
