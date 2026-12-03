@@ -6101,6 +6101,31 @@ pub fn parse_choices(screen: &str) -> Vec<(usize, String)> {
                 return Vec::new();
             }
         }
+        // 🔴 HỘP ĐANG MỞ CHIẾM ĐÁY MÀN — Hà 2026-12-03: *"rõ ràng không có hộp chọn mà lại
+        // không gửi được tin từ tele"*. Log 11:48:56Z `keys_text_held_dialog so_lua_chon=3`:
+        // huba giữ câu anh gõ vì đọc chính ĐỀ BÀI của anh thành hộp chọn. CLI vẽ lại đề bài
+        // của người dùng với `❯` ở đầu, mà đề bài ấy là ba việc đánh số:
+        //
+        //     ❯ 1. Kéo huba về (máy tự cài lại).
+        //       2. Kéo kho chung về, …
+        //       3. Xoá ~/projects/hub/.env …
+        //
+        // — đủ «con trỏ `❯` + dòng đánh số», bắt đầu từ 1, ba dòng ngắn liền nhau: qua hết mọi
+        // cửa ở trên. Con trỏ `❯` vì thế KHÔNG phải thứ «văn xuôi không có»; nó còn là dấu nhắc
+        // của ô nhập và của mọi đề bài đã gửi.
+        //
+        // Thứ phân biệt là cấu trúc: hộp chọn THAY ô nhập, nên dưới hộp đang mở không thể còn
+        // một dấu nhắc `❯` nào. Đề bài cũ thì luôn có ô nhập đang sống (và thường cả đề bài
+        // sau) nằm dưới. `❯` nằm TRÊN khối thì không cản — đó là đề bài trước khi hộp hiện ra.
+        // Màn thật: `tests/fixtures/man-de-bai-danh-so-20261203.txt`.
+        if let Some((_, _, cuoi)) = out.last() {
+            if lines[cuoi + 1..]
+                .iter()
+                .any(|l| l.trim_start().starts_with('❯'))
+            {
+                return Vec::new();
+            }
+        }
     }
     // Nhãn dài (chỉ còn sống tới đây khi có dòng chân) được CẮT để hiện — cái
     // nút gửi con số, không gửi nhãn, nên cắt nhãn không đổi lựa chọn nào.
