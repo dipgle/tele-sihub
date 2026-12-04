@@ -658,3 +658,49 @@ fn chi_tiet_kem_chan_doan_toi_da_3_muc_va_ba_trang_thai() {
     assert!(s.contains("chẩn đoán: 8/8 OK"), "{s}");
     assert!(!s.contains("mục cần xem"), "{s}");
 }
+
+/// 05/12: `/accounts acc8` (chi tiết) trả về «chẩn đoán 7/7 OK» rồi HẾT — không
+/// một con số % nào, trong khi danh sách `/accounts` vẫn in `tuần …% · 5 tiếng
+/// …%`. Gốc: chi tiết đọc `quota::read_acc` (CHỈ sổ Claude) ⟹ tài khoản opencode
+/// rơi vào «không đo được», rồi dòng ấy cũng không được in vì không có hàng
+/// `usage` để `do_lai_line` bám vào.
+///
+/// Bài này khoá vế DỰNG CÂU: đưa một `Quota` của gói Go vào thì màn chi tiết
+/// PHẢI in nó. Vế NỐI DÂY (`account_detail_say` gọi `quota::read_one`) đọc cùng
+/// hàm mà danh sách đã dùng — `read_all` nay là `map(read_one)`, nên hai đường
+/// không còn lệch nguồn.
+#[test]
+fn chi_tiet_opencode_go_in_han_muc() {
+    use serde_json::json;
+    let mut c = common::cfg_for_tests();
+    c.claude_accounts = vec![ClaudeAccountCfg {
+        name: "acc8".into(),
+        cli: Some("opencode".into()),
+        model: Some("opencode-go/deepseek-v4.1-flash".into()),
+        ..Default::default()
+    }];
+    let body = json!({"usage":{
+        "rolling":{"status":"ok","percent":0,"resetsAt":"2026-12-05T03:16:06.000Z"},
+        "weekly":{"status":"ok","percent":0,"resetsAt":"2026-12-07T00:00:00.000Z"},
+        "monthly":{"status":"ok","percent":99,"resetsAt":"2026-12-06T11:53:17.000Z"}}});
+    let g = huba::opencode::parse_go_limits(&body).expect("thân usage hợp lệ");
+    let q = huba::quota::go_quota("acc8", Ok(g), BAY_GIO);
+    let t = account_detail_text(
+        &c,
+        &SessionsSnapshot::default(),
+        "acc8",
+        Some(&q),
+        None,
+        Err("opencode: không có danh tính Claude".into()),
+        &std::collections::BTreeMap::new(),
+        BAY_GIO,
+    );
+    assert!(t.contains("CLI: opencode"), "{t}");
+    assert!(
+        t.contains("hạn mức: "),
+        "màn chi tiết phải có dòng hạn mức: {t}"
+    );
+    // 99 % tháng quy về trần tuần = 98 % đã dùng (cùng công thức `go_quota`).
+    assert!(t.contains("tuần 98%"), "{t}");
+    assert!(t.contains("5 tiếng 0%"), "{t}");
+}

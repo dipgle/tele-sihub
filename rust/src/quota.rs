@@ -1402,27 +1402,37 @@ pub fn read_acc(a: &crate::config::ClaudeAccountCfg) -> Option<Quota> {
     Some(read(&a.name, dir.as_deref()))
 }
 
+/// Bản đọc hạn mức của MỘT tài khoản — CÙNG nguồn với [`read_all`].
+///
+/// 🔴 Vì sao có hàm này (05/12): `/accounts <tên>` (màn CHI TIẾT) đọc bằng
+/// [`read_acc`], mà hàm ấy CHỈ đọc sổ Claude ⟹ tài khoản opencode trả `None`,
+/// màn chi tiết **im hẳn dòng hạn mức** trong khi danh sách `/accounts` vẫn in
+/// số (nó đi qua [`read_all`]). Hà gõ `/accounts acc8` thấy «chẩn đoán 7/7 OK»
+/// rồi hết — không một con số % nào, dù hợp đồng của route ghi rõ «chi tiết +
+/// ĐO LẠI hạn mức». Hai đường đọc cùng một câu hỏi thì phải đọc cùng một nguồn.
+pub fn read_one(a: &crate::config::ClaudeAccountCfg) -> Quota {
+    if let Some(q) = read_acc(a) {
+        return q;
+    }
+    if is_chatgpt_opencode(a) {
+        return chatgpt_opencode_quota(a);
+    }
+    // opencode: "Không đo được" là trạng thái riêng, không phải "chưa
+    // đăng nhập" (luật 13②) — xem [`read_acc`].
+    if !is_go_plan(a) {
+        return khong_do_duoc(
+            &a.name,
+            &format!("{}: không dùng sổ hạn mức Claude", a.cli_name()),
+        );
+    }
+    let (doc_luc, r) = crate::opencode::go_limits(a, now_ms());
+    go_quota(&a.name, r, doc_luc)
+}
+
 pub fn read_all(cfg: &crate::config::Config) -> Vec<Quota> {
     cfg.claude_accounts_or_ambient()
         .iter()
-        .map(|a| {
-            if let Some(q) = read_acc(a) {
-                return q;
-            }
-            if is_chatgpt_opencode(a) {
-                return chatgpt_opencode_quota(a);
-            }
-            // opencode: "Không đo được" là trạng thái riêng, không phải "chưa
-            // đăng nhập" (luật 13②) — xem [`read_acc`].
-            if !is_go_plan(a) {
-                return khong_do_duoc(
-                    &a.name,
-                    &format!("{}: không dùng sổ hạn mức Claude", a.cli_name()),
-                );
-            }
-            let (doc_luc, r) = crate::opencode::go_limits(a, now_ms());
-            go_quota(&a.name, r, doc_luc)
-        })
+        .map(read_one)
         .collect()
 }
 

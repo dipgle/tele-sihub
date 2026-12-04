@@ -266,15 +266,15 @@ pub fn account_detail_say(
         .as_deref()
         .filter(|d| !d.is_empty())
         .map(|d| crate::config::expand_home(Path::new(d)));
-    let (q, id) = match crate::quota::read_acc(&acc) {
-        None => (
-            crate::quota::khong_do_duoc(
-                &acc.name,
-                &format!("{}: không dùng sổ Claude", acc.cli_name()),
-            ),
-            Err(format!("{}: không có danh tính Claude", acc.cli_name())),
-        ),
-        Some(q) => (q, crate::quota::identity(dir.as_deref())),
+    // 🔴 Đọc CÙNG nguồn với danh sách `/accounts`: `read_acc` chỉ biết sổ
+    // Claude ⟹ tài khoản opencode (gói Go) rơi vào «không đo được» rồi câu ấy
+    // cũng không được in (không có hàng `usage` để `do_lai_line` bám vào), nên
+    // màn chi tiết trả lời «acc8» mà KHÔNG có một con số % nào (Hà 05/12).
+    let q = crate::quota::read_one(&acc);
+    let id = if acc.is_claude() {
+        crate::quota::identity(dir.as_deref())
+    } else {
+        Err(format!("{}: không có danh tính Claude", acc.cli_name()))
     };
     let email = id.as_ref().ok().and_then(|i| i.email.clone());
     let probe = lam_probe(Some(q.clone()));
@@ -488,6 +488,14 @@ pub fn account_detail_text_voi_probe(
                 .unwrap_or("~ (không đặt CLAUDE_CONFIG_DIR)"),
             acc.launch.as_deref().unwrap_or("(không khai launch)")
         ));
+    }
+    // Hạn mức của tài khoản opencode KHÔNG nằm trong sổ Claude, nên không có
+    // hàng `usage` nào để `do_lai_line` in ra. In thẳng bản đọc (gói Go hỏi máy
+    // chủ opencode) — trước 05/12 màn chi tiết bỏ IM dòng này.
+    if acc.is_opencode() {
+        if let Some(q) = quota {
+            out.push_str(&format!("hạn mức: {}\n", q.say_cho(now_ms, false)));
+        }
     }
     // Chẩn đoán (GĐ 2): "tài khoản này thiếu gì" — tối đa 3 mục trên điện thoại,
     // phần còn lại trỏ về trang. Mục KHÔNG ĐO ĐƯỢC hiện với ⚠, không bị gộp
