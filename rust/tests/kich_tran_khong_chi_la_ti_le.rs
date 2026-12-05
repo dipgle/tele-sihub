@@ -59,6 +59,7 @@ fn doc(
         models: Vec::new(),
         model_use: None,
         khong_dung_tu_khi_do: false,
+        go: None,
     }
 }
 

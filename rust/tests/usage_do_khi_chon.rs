@@ -121,6 +121,7 @@ fn quota(acc: &str, fetched: Option<i64>) -> huba::quota::Quota {
         models: vec![],
         model_use: None,
         khong_dung_tu_khi_do: false,
+        go: None,
     }
 }
 

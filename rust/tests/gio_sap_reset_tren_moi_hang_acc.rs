@@ -37,6 +37,7 @@ fn q(week_pct: i64, week_in: i64, hour5_pct: i64, hour5_in: i64) -> Quota {
         models: Vec::new(),
         model_use: None,
         khong_dung_tu_khi_do: false,
+        go: None,
     }
 }
 

@@ -130,6 +130,30 @@ pub struct Quota {
     /// [`khong_dung_tu`]. Chỉ [`rank_can_tren`] đọc trường này.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub khong_dung_tu_khi_do: bool,
+    /// Ba cửa sổ THẬT của gói opencode Go (`weekly` · `monthly`).
+    ///
+    /// 🔴 `week_pct` của gói Go là số QUY ĐỔI (tuần/tháng lấy cửa sổ CHẬT hơn)
+    /// để bộ CHỌN so sánh được — nó KHÔNG phải % tuần thật. Đo 05/12: Hà mở
+    /// trang Go thấy «Weekly 0% · Monthly 99%» rồi hỏi «Tuần vẫn 0 mà» trong
+    /// khi huba in «tuần 98%». Giữ `week_pct` cho bộ chọn, nhưng MÀN phải in
+    /// ba cửa sổ thật — nên giữ chúng ở đây.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub go: Option<GoCuaSo>,
+}
+
+/// Hai cửa sổ THẬT của gói opencode Go, để MÀN in đúng số nhà cung cấp trả.
+///
+/// Cửa sổ thứ ba (`rolling` / 5 giờ) đã có sẵn ở [`Quota::hour5_pct`] — nó
+/// không bị quy đổi, nên không cần chép lại.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct GoCuaSo {
+    /// `weekly.percent` — % tuần THẬT (không quy đổi).
+    pub tuan_pct: i64,
+    pub tuan_resets_at: Option<String>,
+    /// `monthly.percent` — % tháng. Đây là cửa sổ CHẶN khi gần cạn, và là số
+    /// mà `week_pct` quy đổi ra.
+    pub thang_pct: i64,
+    pub thang_resets_at: Option<String>,
 }
 
 /// MỨC DÙNG theo model của phiên gần nhất — **họ dữ liệu KHÁC hẳn [`ModelPct`]**.
@@ -517,13 +541,19 @@ impl Quota {
         // số phần trăm đứng cạnh nhau trên cùng một dòng, thì mỗi con số phải
         // kéo theo cái đồng hồ của nó: một dòng in 62% và 19% mà chỉ có một mốc
         // thì người đọc không có cách nào biết mốc ấy thuộc về số nào.
-        if let Some(w) = self.week_pct {
-            p.push(
-                match moc_cua_so(self.week_pct, self.week_resets_at.as_deref(), now_ms, false) {
-                    Some(m) => format!("tuần {w}% ↻ {m}"),
-                    None => format!("tuần {w}%"),
-                },
-            );
+        // 🔴 Gói opencode Go có cửa sổ TUẦN thật riêng — in SỐ THẬT của nó, không
+        // in `week_pct` (số QUY ĐỔI tháng→tuần dùng cho bộ chọn). Đo 05/12: Hà
+        // mở trang Go thấy «Weekly 0% · Monthly 99%» và hỏi «Tuần vẫn 0 mà»
+        // trong khi huba in «tuần 98%» — cái nhãn ấy SAI.
+        let (tuan_pct, tuan_rs) = match &self.go {
+            Some(g) => (Some(g.tuan_pct), g.tuan_resets_at.as_deref()),
+            None => (self.week_pct, self.week_resets_at.as_deref()),
+        };
+        if let Some(w) = tuan_pct {
+            p.push(match moc_cua_so(tuan_pct, tuan_rs, now_ms, false) {
+                Some(m) => format!("tuần {w}% ↻ {m}"),
+                None => format!("tuần {w}%"),
+            });
         }
         if let Some(h) = self.hour5_pct {
             p.push(
@@ -535,6 +565,21 @@ impl Quota {
                 ) {
                     Some(m) => format!("5 tiếng {h}% ↻ {m}"),
                     None => format!("5 tiếng {h}%"),
+                },
+            );
+        }
+        // Cửa sổ THÁNG là trần riêng của gói Go — in nó cạnh tuần để màn khớp
+        // trang «Go usage» của nhà cung cấp (5 giờ · tuần · tháng).
+        if let Some(g) = &self.go {
+            p.push(
+                match moc_cua_so(
+                    Some(g.thang_pct),
+                    g.thang_resets_at.as_deref(),
+                    now_ms,
+                    false,
+                ) {
+                    Some(m) => format!("tháng {}% ↻ {m}", g.thang_pct),
+                    None => format!("tháng {}%", g.thang_pct),
                 },
             );
         }
@@ -701,6 +746,7 @@ pub fn read(account: &str, dir: Option<&Path>) -> Quota {
         models: Vec::new(),
         model_use: None,
         khong_dung_tu_khi_do: false,
+        go: None,
     };
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
@@ -799,6 +845,7 @@ pub fn read(account: &str, dir: Option<&Path>) -> Quota {
             (Some(d), Some(t)) => khong_dung_tu(account, &d, t),
             _ => false,
         },
+        go: None,
     }
 }
 
@@ -1380,6 +1427,7 @@ pub fn khong_do_duoc(account: &str, why: &str) -> Quota {
         models: Vec::new(),
         model_use: None,
         khong_dung_tu_khi_do: false,
+        go: None,
     }
 }
 
@@ -1498,8 +1546,9 @@ pub fn go_quota(
     // này thay "chia 4": tháng 95 % · tuần 10 % ⇒ chia 4 ra 24 % (chọn acc chỉ còn
     // $5), quy đổi ra 90 % (đúng).
     let tuan = pct(&g.weekly);
+    let thang = pct(&g.monthly);
     let con_tuan = 100 - tuan.min(100);
-    let con_thang_theo_tuan = (100 - pct(&g.monthly).min(100)) * GO_THANG_TREN_TUAN;
+    let con_thang_theo_tuan = (100 - thang.min(100)) * GO_THANG_TREN_TUAN;
     let thang_chat_hon = con_thang_theo_tuan < con_tuan;
     let hieu_dung = 100 - con_tuan.min(con_thang_theo_tuan);
     let chat = if thang_chat_hon {
@@ -1519,6 +1568,12 @@ pub fn go_quota(
         models: Vec::new(),
         model_use: None,
         khong_dung_tu_khi_do: false,
+        go: Some(GoCuaSo {
+            tuan_pct: tuan,
+            tuan_resets_at: g.weekly.resets_at.clone(),
+            thang_pct: thang,
+            thang_resets_at: g.monthly.resets_at.clone(),
+        }),
     };
     logging::info(
         "quota_go_read",
@@ -1584,6 +1639,7 @@ pub fn codex_quota_tu(account: &str, rl: &Value, ts: &str) -> Quota {
         models: Vec::new(),
         model_use: None,
         khong_dung_tu_khi_do: false,
+        go: None,
     }
 }
 
@@ -1649,6 +1705,7 @@ mod tests {
             models: Vec::new(),
             model_use: None,
             khong_dung_tu_khi_do: false,
+            go: None,
         }
     }
 

@@ -638,6 +638,7 @@ fn chi_tiet_kem_chan_doan_toi_da_3_muc_va_ba_trang_thai() {
             models: Vec::new(),
             model_use: None,
             khong_dung_tu_khi_do: false,
+            go: None,
         }),
         api_key: Some("API key …WXYZ".into()),
         live_sessions: Some(1),
@@ -700,7 +701,13 @@ fn chi_tiet_opencode_go_in_han_muc() {
         t.contains("hạn mức: "),
         "màn chi tiết phải có dòng hạn mức: {t}"
     );
-    // 99 % tháng quy về trần tuần = 98 % đã dùng (cùng công thức `go_quota`).
-    assert!(t.contains("tuần 98%"), "{t}");
+    // In BA cửa sổ THẬT như trang «Go usage» — KHÔNG in số quy đổi 98 % dưới
+    // nhãn «tuần» (đó là tháng quy về tuần, dùng cho bộ chọn).
+    assert!(t.contains("tuần 0%"), "{t}");
+    assert!(t.contains("tháng 99%"), "{t}");
     assert!(t.contains("5 tiếng 0%"), "{t}");
+    assert!(
+        !t.contains("tuần 98%"),
+        "không được in số quy đổi dưới nhãn tuần: {t}"
+    );
 }
