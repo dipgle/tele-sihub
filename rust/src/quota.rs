@@ -1518,10 +1518,14 @@ pub const GO_THANG_TREN_TUAN: i64 = 2;
 /// 🔴 Quang 12/11: *"Còn % phiên 5h và 1 tuần của acc8 nữa"* · *"Thiếu % thì
 /// luồng tự mở phiên mới lại không chọn"* · *"Không có cách nào lấy được thông
 /// tin từ cli à"*. Số của chính opencode (`/zen/go/v1/usage`): 5 giờ = `rolling`;
-/// ô TUẦN lấy cửa sổ CHẬT hơn giữa `weekly` và `monthly` — gói Go có thêm trần
-/// tháng (đo 12/11: tuần 50 %, THÁNG 75 %), và luồng chọn chỉ có hai ô, nên ô
-/// chật nhất phải đứng vào đó, kẻo chọn một acc sắp cạn tháng. `rate-limited`
-/// ⟹ 100 %. Đọc hỏng ⟹ KHÔNG ĐO ĐƯỢC (không bao giờ thành 0 %).
+/// ô TUẦN = `weekly` THẬT.
+///
+/// 🔴 Hà 05/12: *"Tuần còn là dùng được"* — đổi khỏi bản 12/11 (bản ấy quy
+/// tháng còn lại về đơn vị tuần và đặt vào ô tuần, nên tuần 0 % · tháng 99 %
+/// đọc ra «tuần 98 %», và acc8 bị xếp CẠN dù tuần còn đầy). Nay cửa sổ THÁNG
+/// chỉ CHẶN khi máy chủ báo `rate-limited`/100 %; còn số tháng vẫn in trên màn
+/// qua [`GoCuaSo`]. `rate-limited` ⟹ 100 %. Đọc hỏng ⟹ KHÔNG ĐO ĐƯỢC (không
+/// bao giờ thành 0 %).
 pub fn go_quota(
     account: &str,
     r: Result<crate::opencode::GoLimits, String>,
@@ -1545,17 +1549,15 @@ pub fn go_quota(
     // đó tuần này 50 ⇒ phần 06–08/11 = 0,75M − 0,5W ≤ W). Quang chọn công thức
     // này thay "chia 4": tháng 95 % · tuần 10 % ⇒ chia 4 ra 24 % (chọn acc chỉ còn
     // $5), quy đổi ra 90 % (đúng).
+    // 🔴 Hà 05/12: «Tuần còn là dùng được» — THÔI quy tháng→tuần cho bộ CHỌN.
+    // Cửa 7 ngày = % TUẦN THẬT; cửa sổ THÁNG chỉ chặn khi máy chủ báo
+    // `rate-limited`/100 % (tháng thật sự kịch trần). Còn 1 % tháng vẫn dùng
+    // được. (Thay công thức tiền-còn-lại Quang chốt 12/11 — chỉ đạo mới thắng.)
     let tuan = pct(&g.weekly);
     let thang = pct(&g.monthly);
-    let con_tuan = 100 - tuan.min(100);
-    let con_thang_theo_tuan = (100 - thang.min(100)) * GO_THANG_TREN_TUAN;
-    let thang_chat_hon = con_thang_theo_tuan < con_tuan;
-    let hieu_dung = 100 - con_tuan.min(con_thang_theo_tuan);
-    let chat = if thang_chat_hon {
-        &g.monthly
-    } else {
-        &g.weekly
-    };
+    let chan_thang = thang >= 100;
+    let hieu_dung = if chan_thang { 100 } else { tuan };
+    let chat = if chan_thang { &g.monthly } else { &g.weekly };
     let q = Quota {
         account: account.to_string(),
         week_pct: Some(hieu_dung),
@@ -1579,7 +1581,7 @@ pub fn go_quota(
         "quota_go_read",
         json!({ "account": account, "rolling": pct(&g.rolling), "weekly": pct(&g.weekly),
                 "monthly": pct(&g.monthly), "tuan_hieu_dung": hieu_dung,
-                "chan_boi": if thang_chat_hon { "monthly" } else { "weekly" } }),
+                "chan_boi": if chan_thang { "thang-100" } else { "khong" } }),
     );
     q
 }
@@ -1665,21 +1667,37 @@ mod tests {
         let g = crate::opencode::parse_go_limits(&body).unwrap();
         let q = go_quota("acc8", Ok(g.clone()), now);
         assert_eq!(q.hour5_pct, Some(0));
-        // Hôm nay: tuần 50 · tháng 75 ⟹ tháng còn 25 % × 2 = 50 % trần tuần = tuần
-        // còn 50 % ⟹ hiệu dụng 50 (KHÔNG phải 75 như bản max cũ).
+        // Hà 05/12: ô 7 ngày = % TUẦN THẬT (tuần 50), không quy từ tháng.
         assert_eq!(q.week_pct, Some(50));
+        // …và ba cửa sổ thật vẫn mang đủ số để MÀN in (tuần 50 · tháng 75).
+        let gs = q.go.as_ref().expect("gói Go phải mang GoCuaSo");
+        assert_eq!((gs.tuan_pct, gs.thang_pct), (50, 75));
         assert_eq!(rank(&q, now), Rank::Free(50));
-        // Bảng Quang chọn 12/11.
         let ca = |w: i64, m: i64| {
             let mut x = g.clone();
             x.weekly.percent = w;
             x.monthly.percent = m;
             go_quota("acc8", Ok(x), now).week_pct
         };
-        assert_eq!(ca(10, 95), Some(90), "tháng sắp cạn ⟹ hiệu dụng cao");
+        assert_eq!(
+            ca(10, 95),
+            Some(10),
+            "tuần còn ⟹ lấy tuần, không quy từ tháng"
+        );
         assert_eq!(ca(80, 85), Some(80), "tuần chật hơn ⟹ giữ tuần");
         assert_eq!(ca(0, 0), Some(0));
-        assert_eq!(ca(0, 100), Some(100), "hết tháng ⟹ kịch trần");
+        // Ca thật 05/12 của acc8: tuần 0 · tháng 99 ⟹ vẫn DÙNG ĐƯỢC.
+        assert_eq!(
+            ca(0, 99),
+            Some(0),
+            "tháng 99 % chưa kịch trần ⟹ tuần 0 = dùng được"
+        );
+        assert_eq!(ca(0, 100), Some(100), "tháng 100 % ⟹ kịch trần");
+        // Máy chủ báo `rate-limited` ở cửa sổ THÁNG ⟹ chặn, dù tuần còn 0 %.
+        let mut chan = g.clone();
+        chan.weekly.percent = 0;
+        chan.monthly.limited = true;
+        assert_eq!(go_quota("acc8", Ok(chan), now).week_pct, Some(100));
         // Kịch trần một cửa sổ ⟹ Full.
         let mut het = g.clone();
         het.rolling.limited = true;

@@ -710,4 +710,8 @@ fn chi_tiet_opencode_go_in_han_muc() {
         !t.contains("tuần 98%"),
         "không được in số quy đổi dưới nhãn tuần: {t}"
     );
+    // «Tuần còn là dùng được» (Hà 05/12): tháng 99 % KHÔNG được kéo hạng của
+    // acc8 xuống — hạng đọc theo tuần (0 %) và không có số quy đổi 98 nào.
+    assert!(t.contains("hạng: đã dùng 0%"), "{t}");
+    assert!(!t.contains("98%"), "số quy đổi cũ còn sót: {t}");
 }
