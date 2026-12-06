@@ -16,7 +16,9 @@
 //! Phiên ghi vào đúng chỗ nó được phép ghi, và chính chỗ ấy khai hộ nó là ai.
 //! Một id gõ tay thì gõ sai được; một id đọc từ đường dẫn thì không.
 
-use huba::pipeline::{scan_session_inboxes, RUNIN_INBOX_NAME};
+use huba::pipeline::{
+    scan_session_inboxes, scan_session_inboxes_with, session_owning_scratchpad, RUNIN_INBOX_NAME,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -154,6 +156,87 @@ fn two_sessions_keep_their_own_ids() {
     assert_eq!(got.len(), 2, "{got:#?}");
     assert_eq!((got[0].0.as_str(), got[0].1.as_str()), (SID, "ls a"));
     assert_eq!((got[1].0.as_str(), got[1].1.as_str()), (other, "ls b"));
+}
+
+/// 🔴 CLI mới (đo 04/12) dựng scratchpad thành `…/claude-1000/s/<12 số>/scratchpad`
+/// — số KHÔNG phải id phiên, nên đường dẫn không còn tự khai chủ. Hòm thư nằm
+/// trong đó từng **vô hình**: 4 tệp `huba-run.txt` (03–05/12, có lệnh `git push`
+/// của dwork) nằm im, huba chạy bình thường và không một dòng nào nói "có thư".
+///
+/// Luật cũ vẫn giữ: chủ phải CHỨNG MINH được, không đoán. Có cửa giải ⟹ đọc;
+/// không có ⟹ bỏ qua (không bịa id để dán kết quả vào một phiên không tồn tại).
+#[test]
+fn a_numbered_scratchpad_is_read_only_when_its_owner_is_known() {
+    let root = tmp("so-shape");
+    let scratch = root
+        .join("claude-1000")
+        .join("s")
+        .join("272610773441")
+        .join("scratchpad");
+    fs::create_dir_all(&scratch).unwrap();
+    fs::write(
+        scratch.join(RUNIN_INBOX_NAME),
+        "git -C ~/projects/huba push origin main\n",
+    )
+    .unwrap();
+
+    assert!(
+        scan_session_inboxes(&root).is_empty(),
+        "không có cửa giải chủ ⟹ KHÔNG được đoán id"
+    );
+    let want = fs::canonicalize(&scratch).unwrap();
+    let got = scan_session_inboxes_with(&root, &|p| {
+        (fs::canonicalize(p).ok().as_ref() == Some(&want)).then(|| SID.to_string())
+    });
+    assert_eq!(got.len(), 1, "{got:#?}");
+    assert_eq!(
+        got[0].0, SID,
+        "id phải do cửa giải trả, không đọc từ tên thư mục"
+    );
+    assert_eq!(got[0].1, "git -C ~/projects/huba push origin main");
+}
+
+/// Chủ của scratchpad số chỉ có MỘT chỗ khai: bản ghi `environment` trong
+/// transcript (`attachment.snapshot.scratchpadDirectory`). Đây là phép thử của
+/// chính cửa giải — sai chỗ này là dán kết quả vào nhầm phiên.
+#[test]
+fn the_owner_of_a_numbered_scratchpad_comes_from_the_environment_record() {
+    let home = tmp("so-owner");
+    let proj = home
+        .join(".claude")
+        .join("projects")
+        .join("-mnt-data-projects");
+    fs::create_dir_all(&proj).unwrap();
+    let scratch = Path::new("/mnt/data/tmp/claude-1000/s/272610773441/scratchpad");
+    let dong = format!(
+        "{{\"type\":\"attachment\",\"attachment\":{{\"type\":\"environment\",\"snapshot\":\
+         {{\"workingDirectory\":\"/mnt/data/projects\",\"scratchpadDirectory\":\"{}\"}}}}}}\n",
+        scratch.display()
+    );
+    fs::write(
+        proj.join(format!("{SID}.jsonl")),
+        format!("{{\"type\":\"summary\"}}\n{dong}"),
+    )
+    .unwrap();
+    // Phiên khác cùng thư mục: KHÔNG được nhận.
+    let other = "98068e79-509c-4af6-99c1-aaa19a783230";
+    fs::write(
+        proj.join(format!("{other}.jsonl")),
+        "{\"type\":\"summary\"}\n",
+    )
+    .unwrap();
+
+    assert_eq!(
+        session_owning_scratchpad(&[home.join(".claude")], scratch).as_deref(),
+        Some(SID),
+        "chủ phải là phiên có chính đường dẫn ấy trong bản ghi environment"
+    );
+    // Đối chứng ngược: một số khác không khớp bản ghi nào ⟹ None, không đoán.
+    assert!(session_owning_scratchpad(
+        &[home.join(".claude")],
+        Path::new("/mnt/data/tmp/claude-1000/s/999999999999/scratchpad")
+    )
+    .is_none());
 }
 
 /// Gốc không tồn tại thì trả rỗng, không hoảng.

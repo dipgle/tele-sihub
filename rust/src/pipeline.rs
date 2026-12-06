@@ -8108,7 +8108,17 @@ pub fn looks_like_uuid(s: &str) -> bool {
         || crate::sessions::is_opencode_session_id(s)
 }
 
+/// Quét hòm thư, KHÔNG giải được chủ của hình dạng `…/s/<số>/scratchpad`.
 pub fn scan_session_inboxes(root: &std::path::Path) -> Vec<(String, String, std::path::PathBuf)> {
+    scan_session_inboxes_with(root, &|_| None)
+}
+
+/// Quét hòm thư; `resolve` là cửa DUY NHẤT trả lời "scratchpad này của phiên nào"
+/// cho hình dạng không mang id trong đường dẫn.
+pub fn scan_session_inboxes_with(
+    root: &std::path::Path,
+    resolve: &dyn Fn(&std::path::Path) -> Option<String>,
+) -> Vec<(String, String, std::path::PathBuf)> {
     let mut out = Vec::new();
     let Ok(tmp) = std::fs::read_dir(root) else {
         return out;
@@ -8126,6 +8136,27 @@ pub fn scan_session_inboxes(root: &std::path::Path) -> Vec<(String, String, std:
             continue;
         };
         for slug in slugs.flatten() {
+            // 🔴 CLI 2.x (đo 04/12) dựng một tầng `s/` chứa các thư mục mang
+            // SỐ, không mang id phiên: `…/claude-1000/s/<12 số>/scratchpad`.
+            // Đường dẫn không còn tự khai chủ, nên chỉ `resolve` mới được
+            // nói — không có cửa giải thì BỎ QUA, không bịa id.
+            if slug.file_name().to_string_lossy() == "s" {
+                let Ok(items) = std::fs::read_dir(slug.path()) else {
+                    continue;
+                };
+                for item in items.flatten() {
+                    let scratch = item.path().join("scratchpad");
+                    let f = scratch.join(RUNIN_INBOX_NAME);
+                    let Some(cmd) = doc_hom_thu(&f) else {
+                        continue;
+                    };
+                    match resolve(&scratch) {
+                        Some(chu) => out.push((chu, cmd, f)),
+                        None => inbox_chu_khong_ro(&f),
+                    }
+                }
+                continue;
+            }
             let Ok(sessions) = std::fs::read_dir(slug.path()) else {
                 continue;
             };
@@ -8137,20 +8168,144 @@ pub fn scan_session_inboxes(root: &std::path::Path) -> Vec<(String, String, std:
                     continue;
                 }
                 let f = sess.path().join("scratchpad").join(RUNIN_INBOX_NAME);
-                let Ok(body) = std::fs::read_to_string(&f) else {
+                let Some(cmd) = doc_hom_thu(&f) else {
                     continue;
                 };
-                // Dòng đầu KHÔNG rỗng là lệnh; phần còn lại coi như ghi chú của
-                // phiên. Một tệp nhiều dòng thì lấy dòng đầu chứ không nối —
-                // nối là tự dựng lại đúng phép đoán vừa bỏ.
-                let Some(cmd) = body.lines().map(str::trim).find(|l| !l.is_empty()) else {
-                    continue;
-                };
-                out.push((sid, cmd.to_string(), f));
+                out.push((sid, cmd, f));
             }
         }
     }
     out
+}
+
+/// Dòng đầu KHÔNG rỗng là lệnh; phần còn lại coi như ghi chú của phiên. Một tệp
+/// nhiều dòng thì lấy dòng đầu chứ không nối — nối là tự dựng lại đúng phép đoán
+/// vừa bỏ. Tách ra để hai hình dạng đường dẫn đọc y nhau.
+fn doc_hom_thu(f: &std::path::Path) -> Option<String> {
+    let body = std::fs::read_to_string(f).ok()?;
+    body.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(str::to_string)
+}
+
+/// Chủ của một hòm thư hình dạng `s/<số>` không đo được. NÓI RA (một lần mỗi
+/// đường dẫn) rồi để tệp nằm đó — im lặng bỏ qua chính là lỗi đang sửa.
+fn inbox_chu_khong_ro(f: &std::path::Path) {
+    static DA_NOI: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+    {
+        let mut da = DA_NOI.lock().unwrap_or_else(|e| e.into_inner());
+        if da.iter().any(|p| p == f) {
+            return;
+        }
+        // Trần nhỏ: đủ để không lặp mỗi vòng, không phình theo thời gian.
+        if da.len() >= 256 {
+            da.clear();
+        }
+        da.push(f.to_path_buf());
+    }
+    logging::warn(
+        "runin_inbox_owner_unknown",
+        json!({ "file": f.display().to_string(),
+                "effect": "không tìm thấy phiên sở hữu scratchpad trong transcript — KHÔNG chạy, tệp để nguyên" }),
+    );
+}
+
+/// Bao nhiêu byte ĐẦU của transcript đủ để thấy bản ghi `environment` (đo 06/12:
+/// dòng 9–10 trên mọi transcript lấy mẫu) — đọc cả tệp nhiều MB cho mỗi lượt là
+/// trả tiền cho hàng trăm nhật ký mà chỉ cần mười dòng đầu.
+const SCRATCH_HEAD_BYTES: u64 = 256 * 1024;
+
+/// Phiên nào sở hữu một scratchpad KHÔNG mang id trong đường dẫn
+/// (`…/claude-<uid>/s/<số>/scratchpad`)?
+///
+/// Chỉ một chỗ khai: bản ghi `attachment` kiểu `environment` trong transcript của
+/// chính phiên, trường `snapshot.scratchpadDirectory`. Trả `None` khi không tìm
+/// thấy — người gọi KHÔNG được đoán (đoán là dán kết quả vào phiên khác).
+pub fn session_owning_scratchpad(
+    config_dirs: &[std::path::PathBuf],
+    scratch: &std::path::Path,
+) -> Option<String> {
+    let duong = scratch.to_string_lossy().to_string();
+    let want = format!("\"scratchpadDirectory\":\"{duong}\"");
+    // Windows ghi `\` trong JSON thành `\\`.
+    let want_esc = format!(
+        "\"scratchpadDirectory\":\"{}\"",
+        duong.replace('\\', "\\\\")
+    );
+    for dir in config_dirs {
+        let Ok(slugs) = std::fs::read_dir(dir.join("projects")) else {
+            continue;
+        };
+        for slug in slugs.flatten() {
+            let Ok(files) = std::fs::read_dir(slug.path()) else {
+                continue;
+            };
+            for f in files.flatten() {
+                let p = f.path();
+                if p.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                    continue;
+                }
+                let Some(sid) = p.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                // Bỏ thư mục `subagents/` (nó là thư mục, không phải .jsonl) và
+                // mọi tên không phải id phiên.
+                if !looks_like_uuid(sid) {
+                    continue;
+                }
+                let Some(head) = doc_dau_tep(&p) else {
+                    continue;
+                };
+                if head.contains(&want) || head.contains(&want_esc) {
+                    return Some(sid.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn doc_dau_tep(p: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let f = std::fs::File::open(p).ok()?;
+    let mut buf = Vec::new();
+    f.take(SCRATCH_HEAD_BYTES).read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// Thư mục cấu hình Claude cần dò khi tìm chủ một scratchpad số: gốc transcript
+/// khai trong cấu hình + mọi tài khoản + tài khoản ambient. Dedupe theo đường
+/// THẬT — trên máy này `projects/` của mọi acc là symlink về `~/.claude/projects`
+/// (đo 06/12), nên quét thô sẽ đọc cùng một nhật ký tám lần.
+pub fn claude_config_dirs(cfg: &Config) -> Vec<std::path::PathBuf> {
+    let mut out: Vec<std::path::PathBuf> = Vec::new();
+    let mut them = |d: std::path::PathBuf| them_mot_lan(&mut out, d);
+    let goc = cfg.claude_transcript_root.trim();
+    if !goc.is_empty() {
+        them(crate::config::expand_home(std::path::Path::new(goc)));
+    }
+    for acc in &cfg.claude_accounts {
+        let d = acc.config_dir.as_deref().unwrap_or("").trim();
+        if d.is_empty() {
+            if let Some(h) = crate::config::home_dir() {
+                them(h.join(".claude"));
+            }
+        } else {
+            them(crate::config::expand_home(std::path::Path::new(d)));
+        }
+    }
+    if let Some(h) = crate::config::home_dir() {
+        them(h.join(".claude"));
+    }
+    out
+}
+
+fn them_mot_lan(out: &mut Vec<std::path::PathBuf>, d: std::path::PathBuf) {
+    let that = std::fs::canonicalize(&d).unwrap_or(d);
+    if !out.iter().any(|p| p == &that) {
+        out.push(that);
+    }
 }
 
 /// Gốc chứa scratchpad của mọi phiên — nơi đặt hòm thư. macOS: `/private/tmp`
@@ -8231,9 +8386,13 @@ fn scratch_roots() -> Vec<std::path::PathBuf> {
 fn runin_inbox_tick(db: &Db, cfg: &Config) -> usize {
     let mut taken = 0usize;
     let mut vao_so = 0usize;
+    // Cửa giải chủ cho hình dạng `…/s/<số>/scratchpad` — chỉ tra khi có tệp cần
+    // tra (hàm này chỉ chạy khi thư mục ấy tồn tại), nên vòng bình thường không
+    // đọc nhật ký nào.
+    let dirs = claude_config_dirs(cfg);
     let found: Vec<_> = scratch_roots()
         .iter()
-        .flat_map(|r| scan_session_inboxes(r))
+        .flat_map(|r| scan_session_inboxes_with(r, &|s| session_owning_scratchpad(&dirs, s)))
         .collect();
     for (sid, cmd, path) in found {
         let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
