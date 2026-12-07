@@ -1592,6 +1592,22 @@ fn load_denied_tools() -> Vec<String> {
 /// separates them, not the process name. A pid that answers nothing at all is
 /// a row the CLI still lists for a process that is gone: `"dead"`, so the phone
 /// can show it as something to clean up rather than as work in progress.
+/// Dòng lệnh của "vỏ shell đang chạy MỘT lệnh" — khác nhau theo từng CLI.
+///
+/// Claude: `/bin/zsh -c source …/shell-snapshots/snapshot-zsh-*.sh`. opencode
+/// (đo 07/12 trên máy này): `/bin/zsh +o nomatch -c <lệnh>`. Chỉ nhận vỏ của
+/// công cụ chạy lệnh, không nhận mọi `zsh` — con MCP (`project-agent`) sống
+/// suốt phiên nên không dùng được làm bằng chứng "đang chạy".
+fn la_vo_lenh(cmd: &str) -> bool {
+    if cmd.contains("shell-snapshots") {
+        return true;
+    }
+    let t = cmd.trim_start();
+    t.starts_with("/bin/zsh +o nomatch")
+        || t.starts_with("/bin/zsh -lc ")
+        || t.starts_with("/bin/bash -lc ")
+}
+
 /// `(host, tty)` — tty đi kèm vì đó là chìa ghép phiên với cửa sổ Terminal
 /// (`keys::window_of`). Tính rồi vứt đi thì mỗi lần cần lại phải gọi `ps` lần
 /// nữa, trên đúng con số vừa đọc xong.
@@ -1712,8 +1728,31 @@ impl Procs {
             return false;
         }
         self.by_pid
-            .values()
-            .any(|p| p.ppid == pid && p.command.contains("shell-snapshots"))
+            .iter()
+            .any(|(id, p)| la_vo_lenh(&p.command) && self.duoi_goc(*id, pid))
+    }
+
+    /// `child` có nằm DƯỚI `goc` trong cây tiến trình không (tối đa 8 bậc).
+    ///
+    /// Vì sao không chỉ so `ppid == goc`: opencode chạy công cụ Bash trong tiến
+    /// trình con của **dịch vụ** (`opencode serve --stdio`), tức cháu của TUI —
+    /// đo 07/12: TUI 55854 → serve 55864 → `/bin/zsh +o nomatch -c cd … && CI…`.
+    /// Đi thẳng một bậc thì phiên đang chạy một lệnh 17 phút vẫn đọc ra "đứng chờ".
+    fn duoi_goc(&self, child: i64, goc: i64) -> bool {
+        let mut cur = child;
+        for _ in 0..8 {
+            let Some(p) = self.by_pid.get(&cur) else {
+                return false;
+            };
+            if p.ppid == goc {
+                return true;
+            }
+            if p.ppid <= 0 {
+                return false;
+            }
+            cur = p.ppid;
+        }
+        false
     }
 
     /// Where a live session is hosted, decided by the process behind its pid.
@@ -7252,13 +7291,34 @@ pub fn snapshot(cfg: &Config) -> SessionsSnapshot {
                     continue;
                 }
             }
-            out.sessions.push(opencode_live_session(
+            let mut row = opencode_live_session(
                 cfg,
                 account,
                 s,
-                tty,
+                tty.clone(),
                 &crate::opencode::db_path(account),
-            ));
+            );
+            // pid của TUI: `running_shell` cần một gốc để đọc cây tiến trình —
+            // pid 0 làm mọi phiên opencode trông như "đứng chờ" (đo 07/12:
+            // phiên tfl5/mobile chạy cổng 17 phút mà đỉnh buồng đọc 💤).
+            row.pid = procs
+                .by_pid
+                .iter()
+                .find(|(_, p)| {
+                    is_opencode_tui(&p.command)
+                        && p.tty.trim_start_matches("/dev/") == tty.trim_start_matches("/dev/")
+                })
+                .map(|(id, _)| *id)
+                .unwrap_or(0);
+            if procs.running_shell(row.pid) && !row.working {
+                crate::logging::info(
+                    "opencode_busy_by_shell",
+                    json!({ "session": row.session_id, "pid": row.pid,
+                            "why": "có vỏ shell đang chạy dưới TUI — mốc busy/idle của sổ chưa cập nhật trong lượt" }),
+                );
+                row.working = true;
+            }
+            out.sessions.push(row);
         }
         // Cửa sổ `/new` không đề bài: id đặt trước, kho chưa có hàng (opencode
         // sinh phiên ở câu đầu). Dựng hàng từ liên kết để con trỏ, `/type`,
@@ -11675,5 +11735,95 @@ mod phieu_zkey_20261123 {
             base_label(root, "dwork", "A-DSIGN", "Zkey"),
             "[dwork/A-DSIGN]"
         );
+    }
+}
+
+#[cfg(test)]
+mod shell_cua_phien_tests {
+    use super::*;
+
+    fn px(ppid: i64, cmd: &str) -> Proc {
+        Proc {
+            ppid,
+            tty: "ttys000".to_string(),
+            command: cmd.to_string(),
+        }
+    }
+
+    /// 🔴 Hà 07/12: phiên tfl5/mobile đang chạy cổng 17 phút mà đỉnh buồng đọc
+    /// `💤` ("đứng chờ"). Đo: TUI 55854 → `opencode serve` 55864 → `zsh` 72243.
+    /// Cây sâu HAI bậc và vỏ shell của opencode KHÔNG mang `shell-snapshots`
+    /// (dạng của Claude) — nên phép dò cũ trả `false` cho mọi phiên opencode.
+    #[test]
+    fn vo_shell_duoi_tui_opencode_qua_dich_vu() {
+        let mut p = Procs {
+            by_pid: Default::default(),
+            ok: true,
+        };
+        p.by_pid.insert(
+            100,
+            px(
+                1,
+                "/Users/x/.opencode/bin/opencode --standalone --prompt huba",
+            ),
+        );
+        p.by_pid.insert(
+            101,
+            px(
+                100,
+                "/Users/x/.opencode/bin/opencode serve --stdio --port 0",
+            ),
+        );
+        p.by_pid.insert(
+            102,
+            px(
+                101,
+                "/bin/zsh +o nomatch -c cd /w && CI_LOCAL_SKIP_IDE=1 ./gate.sh",
+            ),
+        );
+        assert!(
+            p.running_shell(100),
+            "phiên đang chạy một lệnh, không phải rảnh"
+        );
+        assert!(
+            !p.running_shell(999),
+            "pid không có thật thì không khai bận"
+        );
+        // Vỏ shell của Claude (dạng cũ) vẫn phải nhận.
+        let mut c = Procs {
+            by_pid: Default::default(),
+            ok: true,
+        };
+        c.by_pid.insert(200, px(1, "claude --permission-mode auto"));
+        c.by_pid.insert(
+            201,
+            px(
+                200,
+                "/bin/zsh -c source /Users/x/.claude/shell-snapshots/snapshot-zsh-1.sh",
+            ),
+        );
+        assert!(c.running_shell(200));
+        // Con MCP sống suốt phiên KHÔNG phải bằng chứng "đang chạy một lệnh".
+        let mut q = Procs {
+            by_pid: Default::default(),
+            ok: true,
+        };
+        q.by_pid.insert(300, px(1, "opencode"));
+        q.by_pid.insert(
+            301,
+            px(
+                300,
+                "/Users/x/projects/AI/codetrail/mcp/project-agent-rs/target/release/project-agent",
+            ),
+        );
+        assert!(!q.running_shell(300));
+        // `ps` hỏng = KHÔNG ĐO ĐƯỢC, không được đọc thành "rảnh".
+        let mut r = Procs {
+            by_pid: Default::default(),
+            ok: false,
+        };
+        r.by_pid
+            .insert(401, px(400, "/bin/zsh +o nomatch -c việc dài"));
+        assert!(!r.running_shell(400));
     }
 }
