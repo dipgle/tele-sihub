@@ -901,7 +901,68 @@ pub fn cua_so_tu_khai(acc: &ClaudeAccountCfg, model: &str, now_ms: i64) -> Optio
 /// Hỏi `GET /api/model` của dịch vụ nền opencode ghi trong
 /// `~/.opencode-<tên>/state/opencode/service.json` (`url` + `password`, đo 15/11:
 /// Basic `opencode:<password>`). Mật khẩu KHÔNG vào log, chỉ đi tới máy này.
+///
+/// 🔴 opencode 2.x KHÔNG còn `state/opencode/service.json` (đo 07/12: acc9 có
+/// `config/opencode/service.json` chỉ mang `password`, không `url`) ⟹ 210 dòng
+/// `opencode_context_windows_unreadable` trong ~30 giờ. Cửa thứ hai đọc **danh
+/// mục model CLI đã tải sẵn** (`cache/opencode/models.json`, có
+/// `providers.<p>.models.<m>.limit.context` — acc9: `opencode-go/deepseek-v4.1-flash`
+/// = 1 000 000, đúng số TUI hiện 21% cho 211 K token). Chỉ NÓI khi CẢ HAI trượt.
 fn hoi_bang_cua_so(acc: &ClaudeAccountCfg) -> Result<BTreeMap<String, u64>, String> {
+    let dich_vu = hoi_bang_cua_so_dichvu(acc);
+    let loi_dich_vu = match dich_vu {
+        Ok(b) => return Ok(b),
+        Err(e) => e,
+    };
+    let p = crate::accounts::opencode_profile_dir(acc).join("cache/opencode/models.json");
+    match bang_cua_so_tu_catalog(&p) {
+        Ok(b) => {
+            crate::logging::info(
+                "opencode_context_windows_from_catalog",
+                json!({ "account": acc.name, "path": p.display().to_string(), "so_model": b.len(),
+                        "why": "opencode 2.x không có service.json — đọc danh mục model CLI đã tải" }),
+            );
+            Ok(b)
+        }
+        Err(e_catalog) => Err(format!("{loi_dich_vu} · {e_catalog}")),
+    }
+}
+
+/// Bảng cửa sổ ngữ cảnh từ **danh mục model của chính CLI** — thuần, đọc tệp.
+///
+/// `{"providers": {...}}` (2.x) và dạng phẳng `{<provider>: {models: …}}` (bản
+/// cũ) đều nhận: đi qua mọi nhánh mang `models`.
+pub fn bang_cua_so_tu_catalog(path: &std::path::Path) -> Result<BTreeMap<String, u64>, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("không đọc được {}: {e}", path.display()))?;
+    let v: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("{} không phải JSON: {e}", path.display()))?;
+    let goc = v.get("providers").unwrap_or(&v);
+    let mut out = BTreeMap::new();
+    if let Some(ds) = goc.as_object() {
+        for (provider, pv) in ds {
+            let Some(models) = pv.get("models").and_then(Value::as_object) else {
+                continue;
+            };
+            for (id, mv) in models {
+                let Some(n) = mv["limit"]["context"].as_u64().filter(|n| *n > 0) else {
+                    continue;
+                };
+                out.insert(format!("{provider}/{id}"), n);
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err(format!(
+            "{} không có model nào mang limit.context",
+            path.display()
+        ));
+    }
+    Ok(out)
+}
+
+/// Cửa CŨ: dịch vụ nền opencode ≤ 2.1 khai bảng qua `/api/model`.
+fn hoi_bang_cua_so_dichvu(acc: &ClaudeAccountCfg) -> Result<BTreeMap<String, u64>, String> {
     let p = crate::accounts::opencode_profile_dir(acc).join("state/opencode/service.json");
     let text =
         std::fs::read_to_string(&p).map_err(|e| format!("không đọc được {}: {e}", p.display()))?;
@@ -2268,6 +2329,37 @@ mod tests {
             lien_ket_thieu(&tuis, &cu, &kho, &cau, &tuoi, NOW),
             vec![("ses_that".to_string(), "ttys000".to_string())]
         );
+    }
+
+    /// Danh mục model của CLI (opencode 2.x) là nguồn cửa sổ ngữ cảnh thay
+    /// `service.json` — hai hình dạng đều đọc, thiếu số thì NÓI (không trả rỗng).
+    #[test]
+    fn bang_cua_so_tu_catalog_doc_hai_hinh_dang() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("models.json");
+        std::fs::write(
+            &p,
+            r#"{"providers":{"opencode-go":{"models":{"deepseek-v4.1-flash":{"limit":{"context":1000000}}}}}}"#,
+        )
+        .unwrap();
+        let b = bang_cua_so_tu_catalog(&p).unwrap();
+        assert_eq!(b.get("opencode-go/deepseek-v4.1-flash"), Some(&1_000_000));
+        // Dạng phẳng của bản cũ.
+        std::fs::write(
+            &p,
+            r#"{"opencode":{"models":{"x":{"limit":{"context":200000}}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            bang_cua_so_tu_catalog(&p).unwrap().get("opencode/x"),
+            Some(&200_000)
+        );
+        // Thiếu `limit.context` ⟹ lỗi (để người gọi rơi về bảng đoán và NÓI ra).
+        std::fs::write(&p, r#"{"providers":{"a":{"models":{"b":{}}}}}"#).unwrap();
+        assert!(bang_cua_so_tu_catalog(&p).is_err());
+        // Tệp hỏng ⟹ lỗi.
+        std::fs::write(&p, "{").unwrap();
+        assert!(bang_cua_so_tu_catalog(&p).is_err());
     }
 
     /// Một tty chỉ thuộc MỘT tài khoản (acc8/acc9 là bản sao của nhau).
