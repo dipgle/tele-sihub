@@ -10708,9 +10708,9 @@ fn opencode_terminal_command(
         None => String::new(),
     };
     // 🔴 Hòm thư phải mang ĐƯỢC id phiên trong đường dẫn, cho MỌI CLI (Hà
-    // 07/12): `TMPDIR` riêng ⟹ harness của phiên ghi scratchpad ở
-    // `<TMPDIR>/opencode` ⟹ `scan_session_inboxes` quy được chủ y như
-    // `<id>/scratchpad` của Claude CLI. `tmp_dir` do chỗ gọi dựng
+    // 07/12): `TMPDIR` riêng ⟹ công cụ Bash của phiên ghi `<TMPDIR>/huba-run.txt`
+    // (đo 08/12) ⟹ `scan_session_inboxes` quy được chủ y như `<id>/scratchpad`
+    // của Claude CLI. `tmp_dir` do chỗ gọi dựng
     // (`pipeline::thu_muc_tam_phien`) — nó đã log khi dựng hỏng, còn ở đây
     // không dựng gì (test và `lenh-mo` không được ghi ra đĩa ngầm).
     let env_tmp = tmp_dir

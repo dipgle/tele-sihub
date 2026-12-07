@@ -86,11 +86,12 @@ fn an_opencode_session_id_has_an_inbox_too() {
 fn an_opencode_scratchpad_in_a_session_dir_has_an_inbox_too() {
     const OC: &str = "ses_db05b1ae9ffex0F73q5yCfwuK3";
     let root = tmp("opencode-tmpdir");
+    // ĐO 08/12: công cụ Bash của opencode thấy ĐÚNG `$TMPDIR` (huba đặt riêng),
+    // nên hòm thư rơi THẲNG vào thư mục phiên — không có tầng `opencode/`.
     let dir = root
         .join("claude-501")
         .join("-Users-username-projects")
-        .join(OC)
-        .join("opencode");
+        .join(OC);
     fs::create_dir_all(&dir).unwrap();
     fs::write(
         dir.join(RUNIN_INBOX_NAME),
@@ -101,8 +102,8 @@ fn an_opencode_scratchpad_in_a_session_dir_has_an_inbox_too() {
     assert_eq!(got.len(), 1, "{got:#?}");
     assert_eq!(got[0].0, OC, "id phải đọc từ đường dẫn");
 
-    // ĐỐI CHỨNG NGƯỢC: thư mục `opencode` DÙNG CHUNG (không có id phiên ở trên)
-    // vẫn phải vô hình — đó đúng là ca trước bản vá, và là lý do không dám chạy.
+    // ĐỐI CHỨNG NGƯỢC: thư mục DÙNG CHUNG (không có id phiên ở trên) vẫn phải
+    // vô hình — đó đúng là ca trước bản vá, và là lý do không dám chạy.
     let root2 = tmp("opencode-shared");
     let d2 = root2.join("claude-501").join("slug").join("opencode");
     fs::create_dir_all(&d2).unwrap();

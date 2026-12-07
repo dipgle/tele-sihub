@@ -8167,13 +8167,18 @@ pub fn scan_session_inboxes_with(
                 if !looks_like_uuid(&sid) {
                     continue;
                 }
-                // HAI hình dạng scratchpad cùng mang id phiên trong đường dẫn:
-                //   `<sid>/scratchpad/` — Claude CLI 2.x
-                //   `<sid>/opencode/`   — opencode, khi huba tự đặt TMPDIR riêng
-                //     cho phiên ([`thu_muc_tam_phien`] + `sessions::window_command`).
-                // Cùng một id thì chủ đã rõ; không có id thì luật cũ: bỏ qua.
-                for thu in ["scratchpad", "opencode"] {
-                    let f = sess.path().join(thu).join(RUNIN_INBOX_NAME);
+                // Hòm thư nằm Ở ĐÂU trong `<id>/` — hai hình dạng:
+                //   `<id>/scratchpad/huba-run.txt` — Claude CLI 2.x
+                //   `<id>/huba-run.txt`            — opencode, khi huba đặt
+                //     `TMPDIR` riêng cho phiên ([`thu_muc_tam_phien`] +
+                //     `sessions::window_command`). ĐO 08/12 trên bản thật: công
+                //     cụ Bash của opencode thấy ĐÚNG `$TMPDIR` và tệp rơi THẲNG
+                //     vào đó — KHÔNG có tầng `opencode/` (thư mục ấy do chính
+                //     opencode dựng cho việc khác, rỗng).
+                for f in [
+                    sess.path().join("scratchpad").join(RUNIN_INBOX_NAME),
+                    sess.path().join(RUNIN_INBOX_NAME),
+                ] {
                     let Some(cmd) = doc_hom_thu(&f) else {
                         continue;
                     };
@@ -8373,8 +8378,9 @@ fn scratch_roots() -> Vec<std::path::PathBuf> {
 /// `<tmp>/claude-<uid>/<slug>/<id>/scratchpad`, còn opencode 2.x dùng thư mục
 /// tạm DÙNG CHUNG `<tmp>/opencode` ⟹ huba không dám chạy lệnh trong đó (không
 /// biết của ai). Nay `sessions::window_command` đặt `TMPDIR=<thư mục này>` cho
-/// cửa sổ opencode, nên harness của phiên ghi `<thư mục này>/opencode/huba-run.txt`
-/// — id nằm ngay trên đường dẫn, và cách này dùng được cho MỌI CLI.
+/// cửa sổ opencode, nên công cụ Bash của phiên thấy `$TMPDIR` = thư mục ấy và
+/// ghi `<thư mục này>/huba-run.txt` (đo 08/12: tệp rơi THẲNG vào `$TMPDIR`) —
+/// id nằm ngay trên đường dẫn, và cách này dùng được cho MỌI CLI.
 ///
 /// `None` = không dựng được (không có gốc tạm nào tồn tại) — chỗ gọi mở cửa sổ
 /// như cũ; hòm thư của phiên ấy sẽ nằm ở thư mục chung và huba nói ra khi quét.
