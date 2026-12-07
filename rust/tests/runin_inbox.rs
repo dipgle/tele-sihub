@@ -78,6 +78,42 @@ fn an_opencode_session_id_has_an_inbox_too() {
     assert_eq!(got[0].0, OC, "id phải đọc từ đường dẫn");
 }
 
+/// 🔴 07/12 — opencode 2.x ghi scratchpad vào `<TMPDIR>/opencode`; huba nay đặt
+/// `TMPDIR` RIÊNG theo id phiên (`pipeline::thu_muc_tam_phien`) nên đường dẫn
+/// thành `<gốc>/claude-<uid>/<slug>/<id>/opencode/`. Cùng một id trong đường
+/// dẫn thì chủ đã rõ — phải đọc y như `<id>/scratchpad/`.
+#[test]
+fn an_opencode_scratchpad_in_a_session_dir_has_an_inbox_too() {
+    const OC: &str = "ses_db05b1ae9ffex0F73q5yCfwuK3";
+    let root = tmp("opencode-tmpdir");
+    let dir = root
+        .join("claude-501")
+        .join("-Users-username-projects")
+        .join(OC)
+        .join("opencode");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join(RUNIN_INBOX_NAME),
+        "git -C ~/projects/huba push origin main\n",
+    )
+    .unwrap();
+    let got = scan_session_inboxes(&root);
+    assert_eq!(got.len(), 1, "{got:#?}");
+    assert_eq!(got[0].0, OC, "id phải đọc từ đường dẫn");
+
+    // ĐỐI CHỨNG NGƯỢC: thư mục `opencode` DÙNG CHUNG (không có id phiên ở trên)
+    // vẫn phải vô hình — đó đúng là ca trước bản vá, và là lý do không dám chạy.
+    let root2 = tmp("opencode-shared");
+    let d2 = root2.join("claude-501").join("slug").join("opencode");
+    fs::create_dir_all(&d2).unwrap();
+    fs::write(d2.join(RUNIN_INBOX_NAME), "x\n").unwrap();
+    assert!(
+        scan_session_inboxes(&root2).is_empty(),
+        "{:#?}",
+        scan_session_inboxes(&root2)
+    );
+}
+
 /// 🔴 Thư mục KHÔNG mang hình dạng uuid thì bỏ qua.
 ///
 /// Nhận bừa là dán kết quả vào một phiên không tồn tại — và cái thư mục ấy có

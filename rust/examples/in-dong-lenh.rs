@@ -8,7 +8,14 @@ fn main() {
     if args.iter().any(|a| a == "--window") {
         println!(
             "{}",
-            huba::sessions::window_command(&cfg, Some(&name), &cfg.workspace_root, None, None)
+            huba::sessions::window_command(
+                &cfg,
+                Some(&name),
+                &cfg.workspace_root,
+                None,
+                None,
+                None
+            )
         );
     } else {
         println!("{}", huba::accounts::effective_launch(&cfg, row));

@@ -8852,7 +8852,7 @@ fn start_in_terminal(
         return start_opencode_in_terminal(cfg, root, project, dir, task, account, resume);
     }
     // Mở cửa sổ TRỐNG — đề bài gõ vào sau, khi ô nhập đã sẵn sàng.
-    let cmd = window_command(cfg, account, root, None, resume);
+    let cmd = window_command(cfg, account, root, None, resume, None);
     crate::accounts::tin_truoc_khi_mo(cfg, account_row(cfg, account).as_ref(), root);
     let (window, tty) = crate::keys::open_window(&cmd)?;
     let tty_short = tty.trim_start_matches("/dev/").to_string();
@@ -9022,17 +9022,26 @@ fn start_opencode_in_terminal(
     chuan_bi_mo_opencode(&acc);
     let opened_ms = chrono::Utc::now().timestamp_millis();
     let resume = resume.map(str::trim).filter(|r| !r.is_empty());
-    // Đề bài rỗng ⟹ huba ĐẶT id trước (`--session <id>`), xem
-    // `opencode::tao_id_phien`. Có đề bài thì vẫn chờ kho như cũ: `--prompt`
-    // đi cùng một id chưa tồn tại thì CHƯA đo.
-    let dat_truoc = (resume.is_none() && task.trim().is_empty())
+    // 🔴 LUÔN đặt id trước cho cửa sổ MỚI (`--session <id>`), kể cả khi có đề
+    // bài. Bản cũ chỉ đặt khi đề bài rỗng, vì "--prompt đi cùng một id chưa tồn
+    // tại thì CHƯA đo" — đo rồi (13/11 + lại 07/12: `opencode --session ses_… --prompt "…"`
+    // sinh phiên mang ĐÚNG id ấy), và nó là điều kiện để hòm thư biết chủ:
+    // `window_command` dựng `TMPDIR=<…>/<id>` từ chính id này.
+    let dat_truoc = resume
+        .is_none()
         .then(|| crate::opencode::tao_id_phien(opened_ms));
+    // Thư mục tạm RIÊNG của phiên: hòm thư nhờ nó biết chủ. Dựng từ id vừa đặt
+    // trước (hoặc id của phiên đang nối lại).
+    let tmp_dir = resume
+        .or(dat_truoc.as_deref())
+        .and_then(|id| crate::pipeline::thu_muc_tam_phien(root, id));
     let cmd = window_command(
         cfg,
         account,
         root,
         (!task.trim().is_empty()).then_some(task),
         resume.or(dat_truoc.as_deref()),
+        tmp_dir.as_deref(),
     );
     crate::accounts::tin_truoc_khi_mo(cfg, Some(&acc), root);
     let (window, tty) = crate::keys::open_window(&cmd)?;
@@ -10179,7 +10188,7 @@ pub fn start_fresh_after_handover(
         } else {
             ensure_account_usable(cfg, Some(dung_acc))?;
         }
-        let cmd = window_command(cfg, Some(dung_acc), cwd, Some(&task), None);
+        let cmd = window_command(cfg, Some(dung_acc), cwd, Some(&task), None, None);
         crate::accounts::tin_truoc_khi_mo(cfg, account_row(cfg, Some(dung_acc)).as_ref(), cwd);
         let opened_at = std::time::SystemTime::now();
         let (_window, tty) = crate::keys::open_window(&cmd)?;
@@ -10618,9 +10627,16 @@ pub fn window_command(
     root: &Path,
     prompt: Option<&str>,
     resume: Option<&str>,
+    tmp_dir: Option<&Path>,
 ) -> String {
     if account_row(cfg, account).is_some_and(|a| a.is_opencode()) {
-        return opencode_terminal_command(&account_launch(cfg, account), root, prompt, resume);
+        return opencode_terminal_command(
+            &account_launch(cfg, account),
+            root,
+            prompt,
+            resume,
+            tmp_dir,
+        );
     }
     if cfg!(windows) {
         terminal_script_ps(&account_launch_ps(cfg, account), root, prompt, resume)
@@ -10680,8 +10696,10 @@ fn opencode_terminal_command(
     root: &Path,
     prompt: Option<&str>,
     resume: Option<&str>,
+    tmp_dir: Option<&Path>,
 ) -> String {
-    let resume = match resume.map(str::trim).filter(|r| !r.is_empty()) {
+    let resume_id = resume.map(str::trim).filter(|r| !r.is_empty());
+    let resume = match resume_id {
         Some(r) => format!("--session {} ", shell_quote(r)),
         None => String::new(),
     };
@@ -10689,9 +10707,19 @@ fn opencode_terminal_command(
         Some(p) => format!("--prompt {} ", shell_quote(p)),
         None => String::new(),
     };
+    // 🔴 Hòm thư phải mang ĐƯỢC id phiên trong đường dẫn, cho MỌI CLI (Hà
+    // 07/12): `TMPDIR` riêng ⟹ harness của phiên ghi scratchpad ở
+    // `<TMPDIR>/opencode` ⟹ `scan_session_inboxes` quy được chủ y như
+    // `<id>/scratchpad` của Claude CLI. `tmp_dir` do chỗ gọi dựng
+    // (`pipeline::thu_muc_tam_phien`) — nó đã log khi dựng hỏng, còn ở đây
+    // không dựng gì (test và `lenh-mo` không được ghi ra đĩa ngầm).
+    let env_tmp = tmp_dir
+        .map(|d| format!("env TMPDIR={} ", shell_quote(&d.to_string_lossy())))
+        .unwrap_or_default();
     format!(
-        "cd {} && {} {}{}",
+        "cd {} && {}{} {}{}",
         shell_quote(&root.to_string_lossy()),
+        env_tmp,
         launch,
         resume,
         prompt
@@ -11583,6 +11611,7 @@ mod opencode_command_tests {
             Path::new("/tmp"),
             Some("việc cần làm"),
             None,
+            None,
         );
         assert!(cmd.contains("--prompt 'việc cần làm'"), "{cmd}");
         assert!(!cmd.contains("--permission-mode"), "{cmd}");
@@ -11590,15 +11619,27 @@ mod opencode_command_tests {
         // TUI opencode KHÔNG nhận `--model`; model nằm trong config content.
         assert!(!cmd.contains("--model"), "{cmd}");
         assert!(cmd.contains("deepseek-v4.1-flash"), "{cmd}");
-        let resume = window_command(&cfg, Some("acc8"), Path::new("/tmp"), None, Some("ses_123"));
+        let tmp_dir = Path::new("/private/tmp/claude-501/-tmp/ses_123");
+        let resume = window_command(
+            &cfg,
+            Some("acc8"),
+            Path::new("/tmp"),
+            None,
+            Some("ses_123"),
+            Some(tmp_dir),
+        );
         assert!(resume.contains("--session 'ses_123'"), "{resume}");
+        assert!(
+            resume.contains("env TMPDIR='/private/tmp/claude-501/-tmp/ses_123'"),
+            "hòm thư phải mang id phiên trong TMPDIR: {resume}"
+        );
         // Đối chứng ngược: tài khoản Claude vẫn giữ nguyên khuôn cũ.
         cfg.claude_accounts.push(ClaudeAccountCfg {
             name: "acc3".into(),
             config_dir: Some("~/.claude-acc3".into()),
             ..Default::default()
         });
-        let claude = window_command(&cfg, Some("acc3"), Path::new("/tmp"), None, None);
+        let claude = window_command(&cfg, Some("acc3"), Path::new("/tmp"), None, None, None);
         assert!(claude.contains("--permission-mode auto"), "{claude}");
         assert!(claude.contains("--disallowedTools"), "{claude}");
     }

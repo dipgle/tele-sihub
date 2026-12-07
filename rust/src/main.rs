@@ -324,6 +324,11 @@ fn real_main() -> Result<()> {
                     huba::sessions::chuan_bi_mo_opencode(&row);
                     huba::opencode::tao_id_phien(chrono::Utc::now().timestamp_millis())
                 });
+            // Thư mục tạm riêng của phiên (hòm thư biết chủ) — xem
+            // `pipeline::thu_muc_tam_phien` và `scan_session_inboxes`.
+            let tmp_dir = dat_truoc
+                .as_deref()
+                .and_then(|id| huba::pipeline::thu_muc_tam_phien(&cfg.workspace_root, id));
             println!(
                 "{}",
                 huba::sessions::window_command(
@@ -331,7 +336,8 @@ fn real_main() -> Result<()> {
                     Some(&acc),
                     &cfg.workspace_root,
                     prompt.as_deref(),
-                    dat_truoc.as_deref()
+                    dat_truoc.as_deref(),
+                    tmp_dir.as_deref()
                 )
             );
             Ok(())

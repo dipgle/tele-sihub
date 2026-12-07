@@ -8167,11 +8167,18 @@ pub fn scan_session_inboxes_with(
                 if !looks_like_uuid(&sid) {
                     continue;
                 }
-                let f = sess.path().join("scratchpad").join(RUNIN_INBOX_NAME);
-                let Some(cmd) = doc_hom_thu(&f) else {
-                    continue;
-                };
-                out.push((sid, cmd, f));
+                // HAI hình dạng scratchpad cùng mang id phiên trong đường dẫn:
+                //   `<sid>/scratchpad/` — Claude CLI 2.x
+                //   `<sid>/opencode/`   — opencode, khi huba tự đặt TMPDIR riêng
+                //     cho phiên ([`thu_muc_tam_phien`] + `sessions::window_command`).
+                // Cùng một id thì chủ đã rõ; không có id thì luật cũ: bỏ qua.
+                for thu in ["scratchpad", "opencode"] {
+                    let f = sess.path().join(thu).join(RUNIN_INBOX_NAME);
+                    let Some(cmd) = doc_hom_thu(&f) else {
+                        continue;
+                    };
+                    out.push((sid.clone(), cmd, f));
+                }
             }
         }
     }
@@ -8356,6 +8363,67 @@ fn scratch_roots() -> Vec<std::path::PathBuf> {
         std::env::var("CLAUDE_CODE_TMPDIR").ok().as_deref(),
         Some(tmpdir.as_str()),
     )
+}
+
+/// Thư mục tạm RIÊNG của một phiên — để hòm thư mang id phiên ngay trên đường dẫn.
+///
+/// 🔴 Hà 07/12: *"commit theo thư mục dự án thì làm ở đâu chẳng được"* — đúng;
+/// thứ phụ thuộc CLI không phải git mà là **hòm thư**. `scan_session_inboxes`
+/// chỉ quy được chủ khi TÊN THƯ MỤC là id phiên: Claude CLI 2.x tự dựng
+/// `<tmp>/claude-<uid>/<slug>/<id>/scratchpad`, còn opencode 2.x dùng thư mục
+/// tạm DÙNG CHUNG `<tmp>/opencode` ⟹ huba không dám chạy lệnh trong đó (không
+/// biết của ai). Nay `sessions::window_command` đặt `TMPDIR=<thư mục này>` cho
+/// cửa sổ opencode, nên harness của phiên ghi `<thư mục này>/opencode/huba-run.txt`
+/// — id nằm ngay trên đường dẫn, và cách này dùng được cho MỌI CLI.
+///
+/// `None` = không dựng được (không có gốc tạm nào tồn tại) — chỗ gọi mở cửa sổ
+/// như cũ; hòm thư của phiên ấy sẽ nằm ở thư mục chung và huba nói ra khi quét.
+pub fn thu_muc_tam_phien(
+    root_cwd: &std::path::Path,
+    session_id: &str,
+) -> Option<std::path::PathBuf> {
+    let goc = scratch_roots().into_iter().find(|p| p.exists())?;
+    thu_muc_tam_phien_duoi(&goc, root_cwd, session_id)
+}
+
+/// Phần THUẦN-ĐO-ĐƯỢC của [`thu_muc_tam_phien`] — tách ra để test bằng một
+/// thư mục tạm, không đụng `/private/tmp` thật của máy.
+pub fn thu_muc_tam_phien_duoi(
+    goc: &std::path::Path,
+    root_cwd: &std::path::Path,
+    session_id: &str,
+) -> Option<std::path::PathBuf> {
+    let id = session_id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    // Dùng lại thư mục `claude-<uid>` đang có (chưa có thì đặt tên `claude` —
+    // máy quét nhận cả hai). KHÔNG đoán uid: `unsafe` chỉ được sống ở cgkeys.rs.
+    let mut base = None;
+    if let Ok(ds) = std::fs::read_dir(goc) {
+        for e in ds.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n == "claude" || n.starts_with("claude-") {
+                base = Some(e.path());
+                break;
+            }
+        }
+    }
+    let base = base.unwrap_or_else(|| goc.join("claude"));
+    let slug = crate::sessions::transcript_slug(&root_cwd.to_string_lossy());
+    let dir = base.join(slug).join(id);
+    match std::fs::create_dir_all(&dir) {
+        Ok(()) => Some(dir),
+        Err(e) => {
+            crate::logging::warn(
+                "phien_tmp_dir_failed",
+                serde_json::json!({ "session": id, "dir": dir.display().to_string(),
+                        "err": e.to_string(),
+                        "effect": "hòm thư của phiên nằm ở thư mục tạm dùng chung ⟹ huba không quy được chủ" }),
+            );
+            None
+        }
+    }
 }
 
 /// Nhận thư của các phiên rồi xếp vào hàng chờ. Chạy mỗi vòng, rẻ khi không có.
@@ -21588,5 +21656,40 @@ mod cong_dich_cham_lua_chon {
             "rest_btns = {:?}",
             l.rest_btns
         );
+    }
+}
+
+#[cfg(test)]
+mod thu_muc_tam_phien_tests {
+    use super::*;
+
+    /// 🔴 07/12: hòm thư chỉ quy được chủ khi TÊN THƯ MỤC là id phiên. Claude
+    /// CLI 2.x tự dựng `<tmp>/claude-<uid>/<slug>/<id>/scratchpad`; opencode 2.x
+    /// dùng một thư mục CHUNG `<tmp>/opencode` ⇒ vô hình. Nay huba đặt `TMPDIR`
+    /// riêng cho cửa sổ opencode, nên đường dẫn phải mang đúng id phiên.
+    #[test]
+    fn thu_muc_tam_phien_dat_id_len_duong_dan() {
+        let goc = tempfile::tempdir().unwrap();
+        // Máy đã có `claude-<uid>` thì dùng LẠI nó, không đẻ thêm `claude`.
+        std::fs::create_dir_all(goc.path().join("claude-501")).unwrap();
+        let d = thu_muc_tam_phien_duoi(
+            goc.path(),
+            std::path::Path::new("/Users/x/projects"),
+            "ses_abc",
+        )
+        .expect("phải dựng được");
+        assert!(
+            d.starts_with(goc.path().join("claude-501")),
+            "{}",
+            d.display()
+        );
+        assert!(
+            d.ends_with("-Users-x-projects/ses_abc"),
+            "tên thư mục cuối PHẢI là id phiên: {}",
+            d.display()
+        );
+        assert!(d.is_dir(), "phải tạo thư mục thật: {}", d.display());
+        // Danh tính rỗng ⟹ KHÔNG dựng (không có chủ thì đừng tạo hòm thư).
+        assert!(thu_muc_tam_phien_duoi(goc.path(), std::path::Path::new("/w"), "  ").is_none());
     }
 }
