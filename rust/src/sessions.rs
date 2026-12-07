@@ -7083,7 +7083,31 @@ pub fn snapshot(cfg: &Config) -> SessionsSnapshot {
     // Không đi qua `claude agents` và không có nhật ký JSONL: sổ của nó là
     // SQLite trong phân vùng của từng tài khoản. `Err` ở đây là "không đo
     // được" — phải vào `blind`, không được đọc thành "không có phiên".
-    for account in &cfg.claude_accounts_or_ambient() {
+    //
+    // 🔴 MỘT tty chỉ thuộc MỘT cửa sổ — liên kết MỚI NHẤT trên tty thắng, xét
+    // CẢ các tài khoản (Hà 07/12: *"Sao không thể hiện tình trạng đang chạy của
+    // phiên"*). acc9 là bản sao của acc8 nên `windows.json` cả hai cùng nhớ
+    // ttys000/001/004; xét riêng từng tài khoản thì hàng MA của tài khoản kia
+    // vẫn "sống" chỉ vì tty ấy có TUI thật của tài khoản này — đo 07/12 15:5x:
+    // 3/3 hàng acc8 là ma, và mỗi hàng đè đúng một phiên acc9 đang chạy.
+    let oc_accounts = cfg.claude_accounts_or_ambient();
+    let mut chu_tty: std::collections::BTreeMap<String, (String, i64)> =
+        std::collections::BTreeMap::new();
+    for a in oc_accounts.iter().filter(|a| a.is_opencode()) {
+        if let Ok(b) = crate::opencode::read_bindings(a) {
+            for b in b.values() {
+                let t = b.tty.trim_start_matches("/dev/").to_string();
+                if t.is_empty() {
+                    continue;
+                }
+                let moi = chu_tty.get(&t).is_none_or(|(_, at)| b.at_ms > *at);
+                if moi {
+                    chu_tty.insert(t, (a.name.clone(), b.at_ms));
+                }
+            }
+        }
+    }
+    for account in oc_accounts.iter() {
         if !account.is_opencode() {
             continue;
         }
@@ -7150,6 +7174,8 @@ pub fn snapshot(cfg: &Config) -> SessionsSnapshot {
             .iter()
             .filter_map(|s| s.first_prompt.clone().map(|p| (s.id.clone(), p)))
             .collect();
+        let cap_nhat_ms: std::collections::BTreeMap<String, i64> =
+            rows.iter().map(|s| (s.id.clone(), s.updated_ms)).collect();
         if procs.ok {
             let tuis: Vec<(String, String)> = procs
                 .by_pid
@@ -7157,7 +7183,14 @@ pub fn snapshot(cfg: &Config) -> SessionsSnapshot {
                 .filter(|p| is_opencode_tui(&p.command))
                 .map(|p| (p.tty.clone(), p.command.clone()))
                 .collect();
-            for (id, tty) in crate::opencode::lien_ket_thieu(&tuis, &bindings, &kho_ids, &cau_dau) {
+            for (id, tty) in crate::opencode::lien_ket_thieu(
+                &tuis,
+                &bindings,
+                &kho_ids,
+                &cau_dau,
+                &cap_nhat_ms,
+                chrono::Utc::now().timestamp_millis(),
+            ) {
                 let window = match crate::keys::window_of(&tty) {
                     Ok(Some(w)) => w,
                     Ok(None) => {
@@ -7210,7 +7243,11 @@ pub fn snapshot(cfg: &Config) -> SessionsSnapshot {
                 let nhuong = binding.is_some_and(|b| {
                     !crate::opencode::tty_cua_lien_ket_moi_nhat(&bindings, &s.id, b)
                 });
-                if tty.is_empty() || nhuong || !song.contains(tty.trim_start_matches("/dev/")) {
+                if tty.is_empty()
+                    || nhuong
+                    || crate::opencode::tty_thuoc_tai_khoan_khac(&chu_tty, &tty, &account.name)
+                    || !song.contains(tty.trim_start_matches("/dev/"))
+                {
                     an.push(s.id.chars().take(12).collect());
                     continue;
                 }

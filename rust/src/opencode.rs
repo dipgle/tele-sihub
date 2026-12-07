@@ -1378,7 +1378,23 @@ pub fn tty_cua_lien_ket_moi_nhat(
     })
 }
 
-/// Id sau `--session` trong dòng lệnh một TUI opencode (bỏ nháy). Thuần.
+/// tty này đã có CHỦ ở tài khoản khác chưa — so liên kết mới nhất của CẢ các
+/// tài khoản (`chu` = tty → (tài khoản, mốc)).
+///
+/// 🔴 Hà 07/12 (*"Sao không thể hiện tình trạng đang chạy của phiên"*): acc9 là
+/// bản sao của acc8 nên hai `windows.json` cùng nhớ ttys000/ttys001/ttys004.
+/// Xét riêng từng tài khoản, hàng ma của acc8 "sống" chỉ vì tty ấy có TUI thật
+/// của acc9 — và nó đè đúng phiên đang chạy của acc9. Một tty chỉ thuộc MỘT
+/// cửa sổ, nên liên kết mới nhất thắng xuyên tài khoản.
+pub fn tty_thuoc_tai_khoan_khac(
+    chu: &BTreeMap<String, (String, i64)>,
+    tty: &str,
+    tai_khoan: &str,
+) -> bool {
+    chu.get(tty.trim_start_matches("/dev/"))
+        .is_some_and(|(cua, _)| cua != tai_khoan)
+}
+
 pub fn session_trong_argv(command: &str) -> Option<String> {
     let mut it = command.split_whitespace();
     while let Some(t) = it.next() {
@@ -1389,6 +1405,13 @@ pub fn session_trong_argv(command: &str) -> Option<String> {
     }
     None
 }
+
+/// Tuổi tối đa của một phiên để được ghép với cửa sổ bằng ĐỀ BÀI.
+///
+/// Cửa sổ mở bằng `--prompt` thì phiên sinh ra trong vài giây; một phiên cập
+/// nhật cách đây 6 giờ trở lên không thể là phiên của cửa sổ VỪA mở — nó chỉ là
+/// bản sao cũ trùng đoạn mở đầu (ca 07/12: phiên ma 25 ngày).
+pub const BIND_DE_MOI_MS: i64 = 6 * 60 * 60 * 1000;
 
 /// Liên kết còn THIẾU, đọc từ TUI đang sống: `(id, tty)` cho mỗi TUI mang
 /// `--session <id>` mà id đã có trong kho của tài khoản này và chưa có liên kết.
@@ -1409,13 +1432,37 @@ pub fn session_trong_argv(command: &str) -> Option<String> {
 /// `--prompt` (dòng lệnh huba dựng luôn để nó CUỐI) khớp NGUYÊN VĂN câu user đầu
 /// tiên của đúng MỘT phiên chưa liên kết (`cau_dau`, khoảng trắng chuẩn hoá).
 /// Một đề bài ↔ nhiều cửa sổ hoặc nhiều phiên ⟹ không ghép.
+///
+/// 🔴 **Đề bài chỉ ghép với phiên VỪA SỐNG** (`cap_nhat_ms`, 6 giờ) — Hà 07/12:
+/// *"Sao không thể hiện tình trạng đang chạy của phiên"*, ảnh tin gim đọc `💤`
+/// cho một phiên đang chạy. Đo: `ps` trên macOS KHÔNG trả argv thật — opencode
+/// viết lại tiêu đề tiến trình thành **đoạn đầu** của đề bài (`--prompt huba\012\012TRƯỚC KHI LÀM: … ngữ cảnh.`,
+/// 259 byte) trong khi câu đầu trong kho dài 972 byte. Khớp nguyên văn vì thế
+/// trượt phiên THẬT, rồi khớp đúng một phiên **ma 25 ngày** (bản sao acc8, câu
+/// đầu tình cờ đúng bằng đoạn ấy) ⟹ ghi liên kết sai tài khoản, và vì liên kết
+/// ấy mới hơn 2 giây nên luật "tty dùng lại" ẩn luôn phiên đang chạy.
+/// Hai vế, cả hai đều fail-closed: ① ứng viên phải có `time_updated` trong
+/// [`BIND_DE_MOI_MS`] — "vừa mở cửa sổ bằng đề bài" thì phiên sinh ra cũng vừa
+/// cập nhật, phiên ma 25 ngày không thể; ② khớp NGUYÊN VĂN trước, không có thì
+/// khớp **tiền tố** duy nhất (cửa cho tiêu đề bị cắt), vẫn mơ hồ ⟹ không ghép.
 pub fn lien_ket_thieu(
     tuis: &[(String, String)],
     bindings: &BTreeMap<String, WindowBinding>,
     kho_ids: &std::collections::HashSet<String>,
     cau_dau: &BTreeMap<String, String>,
+    cap_nhat_ms: &BTreeMap<String, i64>,
+    now_ms: i64,
 ) -> Vec<(String, String)> {
     let gon = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Ứng viên ghép-theo-đề-bài: chưa có liên kết VÀ vừa sống. Không rõ tuổi
+    // (không có trong bản đồ) = KHÔNG chứng minh được là mới ⟹ loại.
+    let con_ung = |id: &str| {
+        kho_ids.contains(id)
+            && !bindings.contains_key(id)
+            && cap_nhat_ms
+                .get(id)
+                .is_some_and(|t| now_ms.saturating_sub(*t) <= BIND_DE_MOI_MS)
+    };
     let mut theo_id: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut theo_de: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (tty, command) in tuis {
@@ -1450,24 +1497,59 @@ pub fn lien_ket_thieu(
     if theo_de.is_empty() {
         return out;
     }
-    let mut phien_theo_de: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (id, cau) in cau_dau {
-        if kho_ids.contains(id) && !bindings.contains_key(id) {
-            // Hai khoá cho một câu: nguyên văn (Linux `/proc` giữ xuống dòng thật) và
-            // dạng `ps` của macOS in ra ([`vis_ps`]). Trùng nhau thì chỉ một.
-            let tho = gon(cau);
-            let vis = gon(&vis_ps(cau));
-            if vis != tho {
-                phien_theo_de.entry(vis).or_default().push(id.clone());
-            }
-            phien_theo_de.entry(tho).or_default().push(id.clone());
-        }
-    }
+    let ung: Vec<(String, String, String)> = cau_dau
+        .iter()
+        .filter(|(id, _)| con_ung(id))
+        .map(|(id, cau)| (gon(cau), gon(&vis_ps(cau)), id.clone()))
+        .collect();
+    // Cửa sổ ĐÃ có liên kết của phiên KHÁC (tty dùng lại): liên kết cũ đó có thể
+    // là phiên đã rời cửa sổ — luật "liên kết mới nhất" sẽ tự nhường. Ghi lại
+    // việc thay để không ai phải đoán về sau.
+    let chu_cu = |tty: &str| {
+        bindings
+            .iter()
+            .find(|(_, b)| b.tty.trim_start_matches("/dev/") == tty)
+            .map(|(id, _)| id.clone())
+    };
     for (de, ttys) in theo_de {
-        match (ttys.as_slice(), phien_theo_de.get(&de).map(Vec::as_slice)) {
-            ([tty], Some([id])) => out.push((id.clone(), tty.clone())),
-            (_, None) => {}
-            (ttys, Some(ids)) => crate::logging::warn(
+        // ① NGUYÊN VĂN (hai dạng: `/proc` giữ xuống dòng thật, `ps` macOS mã hoá).
+        let mut khop: Vec<&str> = ung
+            .iter()
+            .filter(|(tho, vis, _)| *tho == de || *vis == de)
+            .map(|(_, _, id)| id.as_str())
+            .collect();
+        // ② TIỀN TỐ — cửa cho tiêu đề tiến trình bị cắt (macOS/opencode). Chỉ
+        // nhận khi đoạn argv đủ dài để không phải một cụm chung chung.
+        if khop.is_empty() && de.chars().count() >= 40 {
+            khop = ung
+                .iter()
+                .filter(|(tho, vis, _)| tho.starts_with(&de) || vis.starts_with(&de))
+                .map(|(_, _, id)| id.as_str())
+                .collect();
+            if !khop.is_empty() {
+                crate::logging::info(
+                    "opencode_bind_de_theo_tien_to",
+                    json!({ "de_len": de.chars().count(), "sessions": khop }),
+                );
+            }
+        }
+        match (ttys.as_slice(), khop.as_slice()) {
+            ([tty], [id]) => {
+                if let Some(cu) = chu_cu(tty).filter(|cu| cu != id) {
+                    crate::logging::info(
+                        "opencode_bind_de_thay_lien_ket_cu",
+                        json!({ "tty": tty, "session": id, "cu": cu,
+                                "why": "cửa sổ đổi phiên — liên kết mới nhất thắng" }),
+                    );
+                }
+                out.push((id.to_string(), tty.clone()))
+            }
+            (_, []) => crate::logging::info(
+                "opencode_bind_de_khong_khop",
+                json!({ "de_len": de.chars().count(), "ttys": ttys,
+                        "why": "không phiên nào vừa mới sống khớp đề bài (hoặc đề bài chỉ khớp phiên cũ)" }),
+            ),
+            (ttys, ids) => crate::logging::warn(
                 "opencode_bind_prompt_ambiguous",
                 json!({ "ttys": ttys, "sessions": ids,
                         "effect": "không ghép — một đề bài khớp nhiều cửa sổ hoặc nhiều phiên" }),
@@ -1954,6 +2036,12 @@ mod tests {
         xs.iter().map(|s| s.to_string()).collect()
     }
 
+    /// Mốc "bây giờ" cố định cho test; [`moi`] = những phiên VỪA cập nhật ở mốc ấy.
+    const NOW: i64 = 1_800_000_000_000;
+    fn moi(ids: &[&str]) -> BTreeMap<String, i64> {
+        ids.iter().map(|s| (s.to_string(), NOW)).collect()
+    }
+
     /// Quang 13/11 mac: cửa sổ acc8 do `acc-mo-vai.sh` mở (qua `lenh-mo`) không
     /// có liên kết ⟹ phiên ẩn, bảng hỏi không báo. Ghép từ `--session` trong argv.
     #[test]
@@ -1980,7 +2068,7 @@ mod tests {
         let kho = tap(&["ses_e2b689ef7fffHubaDoThu0001A"]);
         let trong = BTreeMap::new();
         assert_eq!(
-            lien_ket_thieu(&tuis, &trong, &kho, &BTreeMap::new()),
+            lien_ket_thieu(&tuis, &trong, &kho, &BTreeMap::new(), &BTreeMap::new(), NOW),
             vec![(
                 "ses_e2b689ef7fffHubaDoThu0001A".to_string(),
                 "ttys004".to_string()
@@ -1992,18 +2080,32 @@ mod tests {
             "ses_e2b689ef7fffHubaDoThu0001A".to_string(),
             lk("ttys009", 1),
         );
-        assert!(lien_ket_thieu(&tuis, &co, &kho, &BTreeMap::new()).is_empty());
+        assert!(
+            lien_ket_thieu(&tuis, &co, &kho, &BTreeMap::new(), &BTreeMap::new(), NOW).is_empty()
+        );
         // Id chưa có trong kho của tài khoản này ⟹ không ghép (có thể là acc khác).
-        assert!(lien_ket_thieu(&tuis, &trong, &tap(&[]), &BTreeMap::new()).is_empty());
+        assert!(lien_ket_thieu(
+            &tuis,
+            &trong,
+            &tap(&[]),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            NOW
+        )
+        .is_empty());
         // Hai cửa sổ cùng id ⟹ không ghép cái nào.
         let doi = vec![
             ("ttys004".to_string(), oc.to_string()),
             ("ttys005".to_string(), oc.to_string()),
         ];
-        assert!(lien_ket_thieu(&doi, &trong, &kho, &BTreeMap::new()).is_empty());
+        assert!(
+            lien_ket_thieu(&doi, &trong, &kho, &BTreeMap::new(), &BTreeMap::new(), NOW).is_empty()
+        );
         // tty không thật (`??`) ⟹ bỏ.
         let mu = vec![("??".to_string(), oc.to_string())];
-        assert!(lien_ket_thieu(&mu, &trong, &kho, &BTreeMap::new()).is_empty());
+        assert!(
+            lien_ket_thieu(&mu, &trong, &kho, &BTreeMap::new(), &BTreeMap::new(), NOW).is_empty()
+        );
     }
 
     /// 🔴 Đo 16/11 mac (chuyển [aihub] sang acc9): đề bài bàn giao NHIỀU DÒNG; `ps` của
@@ -2031,7 +2133,14 @@ mod tests {
                     format!("/Users/x/.opencode/bin/opencode --standalone --prompt {argv}"),
                 )];
                 assert_eq!(
-                    lien_ket_thieu(&tuis, &BTreeMap::new(), &tap(&["ses_a"]), &cau),
+                    lien_ket_thieu(
+                        &tuis,
+                        &BTreeMap::new(),
+                        &tap(&["ses_a"]),
+                        &cau,
+                        &moi(&["ses_a"]),
+                        NOW
+                    ),
                     vec![("ses_a".to_string(), "ttys020".to_string())],
                     "{de:?}"
                 );
@@ -2047,7 +2156,15 @@ mod tests {
         )];
         let mut khac = BTreeMap::new();
         khac.insert("ses_a".to_string(), "BÀN GIAO:\nhai".to_string());
-        assert!(lien_ket_thieu(&tuis, &BTreeMap::new(), &tap(&["ses_a"]), &khac).is_empty());
+        assert!(lien_ket_thieu(
+            &tuis,
+            &BTreeMap::new(),
+            &tap(&["ses_a"]),
+            &khac,
+            &moi(&["ses_a"]),
+            NOW
+        )
+        .is_empty());
     }
 
     /// Quang 13/11 «rất nhiều phiên đang chạy acc8 nhưng danh sách phiên lại
@@ -2077,22 +2194,111 @@ mod tests {
         );
         let trong = BTreeMap::new();
         assert_eq!(
-            lien_ket_thieu(&tuis, &trong, &kho, &cau),
+            lien_ket_thieu(&tuis, &trong, &kho, &cau, &moi(&["ses_a", "ses_b"]), NOW),
             vec![("ses_a".to_string(), "ttys004".to_string())]
         );
         // Phiên đã có liên kết ⟹ không ghép lại.
         let mut co = BTreeMap::new();
         co.insert("ses_a".to_string(), lk("ttys004", 1));
-        assert!(lien_ket_thieu(&tuis, &co, &kho, &cau).is_empty());
+        assert!(lien_ket_thieu(&tuis, &co, &kho, &cau, &moi(&["ses_a", "ses_b"]), NOW).is_empty());
         // Hai phiên cùng câu đầu ⟹ mơ hồ ⟹ không ghép.
         let mut hai = cau.clone();
         hai.insert("ses_c".to_string(), de.to_string());
-        assert!(lien_ket_thieu(&tuis, &trong, &tap(&["ses_a", "ses_b", "ses_c"]), &hai).is_empty());
+        assert!(lien_ket_thieu(
+            &tuis,
+            &trong,
+            &tap(&["ses_a", "ses_b", "ses_c"]),
+            &hai,
+            &moi(&["ses_a", "ses_b", "ses_c"]),
+            NOW
+        )
+        .is_empty());
         // Hai cửa sổ cùng đề bài ⟹ không ghép.
         let doi = vec![tuis[0].clone(), ("ttys005".to_string(), tuis[0].1.clone())];
-        assert!(lien_ket_thieu(&doi, &trong, &kho, &cau).is_empty());
+        assert!(
+            lien_ket_thieu(&doi, &trong, &kho, &cau, &moi(&["ses_a", "ses_b"]), NOW).is_empty()
+        );
         // Phiên không trong kho của tài khoản này ⟹ không ghép.
-        assert!(lien_ket_thieu(&tuis, &trong, &tap(&["ses_b"]), &cau).is_empty());
+        assert!(
+            lien_ket_thieu(&tuis, &trong, &tap(&["ses_b"]), &cau, &moi(&["ses_b"]), NOW).is_empty()
+        );
+    }
+
+    /// 🔴 Hà 07/12, ảnh tin gim: phiên đang chạy mà đỉnh buồng đọc `💤` (đứng
+    /// chờ) và danh sách chỉ có **phiên ma**.
+    ///
+    /// Đo được: `ps` của macOS KHÔNG trả argv thật — opencode viết lại tiêu đề
+    /// tiến trình thành **đoạn đầu** của đề bài (259 byte), trong khi câu đầu
+    /// trong kho dài 972 byte. Phiên THẬT vì thế không khớp nguyên văn; một
+    /// phiên **25 ngày tuổi** (bản sao acc8, câu đầu đúng bằng đoạn bị cắt ấy)
+    /// khớp ⟹ liên kết ghi vào sai tài khoản, và vì nó mới hơn 2 giây nên luật
+    /// "tty dùng lại" ẩn luôn phiên đang chạy.
+    #[test]
+    fn ghep_de_bai_bo_qua_phien_cu_trung_doan_dau() {
+        let doan = "huba\\012\\012TRƯỚC KHI LÀM: đọc /Users/hanguyen/projects/CLAUDE.md — phiên này mở ở gốc `~/projects` nên luật riêng của dự án chưa nằm trong ngữ cảnh.";
+        let tuis = vec![(
+            "ttys000".to_string(),
+            format!("/Users/x/.opencode/bin/opencode --standalone --prompt {doan}"),
+        )];
+        let mut cau = BTreeMap::new();
+        // Phiên ma: câu đầu ĐÚNG BẰNG đoạn bị cắt, cập nhật 25 ngày trước.
+        cau.insert(
+            "ses_ma".to_string(),
+            "huba\n\nTRƯỚC KHI LÀM: đọc /Users/hanguyen/projects/CLAUDE.md — phiên này mở ở gốc `~/projects` nên luật riêng của dự án chưa nằm trong ngữ cảnh.".to_string(),
+        );
+        // Phiên THẬT: cùng đoạn mở đầu, dài hơn, vừa cập nhật.
+        cau.insert(
+            "ses_that".to_string(),
+            format!("{doan}\\012\\012[NHẮC VÀO PHIÊN] Tin trên ĐÃ nêu tên dự án ⇒ chạy cổng ngay."),
+        );
+        let kho = tap(&["ses_ma", "ses_that"]);
+        let mut tuoi = BTreeMap::new();
+        tuoi.insert("ses_ma".to_string(), NOW - 25 * 24 * 60 * 60 * 1000);
+        tuoi.insert("ses_that".to_string(), NOW);
+        assert_eq!(
+            lien_ket_thieu(&tuis, &BTreeMap::new(), &kho, &cau, &tuoi, NOW),
+            vec![("ses_that".to_string(), "ttys000".to_string())],
+            "phải ghép phiên VỪA sống, không phải bản sao cũ trùng đoạn đầu"
+        );
+        // Cửa sổ đang mang liên kết CŨ (phiên đã rời cửa sổ) vẫn phải ghép lại:
+        // nếu không, tty dùng lại sẽ giữ phiên ma mãi.
+        let mut cu = BTreeMap::new();
+        cu.insert("ses_roi_cua_so".to_string(), lk("ttys000", NOW - 1000));
+        assert_eq!(
+            lien_ket_thieu(&tuis, &cu, &kho, &cau, &tuoi, NOW),
+            vec![("ses_that".to_string(), "ttys000".to_string())]
+        );
+    }
+
+    /// Một tty chỉ thuộc MỘT tài khoản (acc8/acc9 là bản sao của nhau).
+    #[test]
+    fn tty_mot_chu_xuyen_tai_khoan() {
+        let mut chu = BTreeMap::new();
+        chu.insert("ttys000".to_string(), ("acc9".to_string(), 2));
+        assert!(tty_thuoc_tai_khoan_khac(&chu, "ttys000", "acc8"));
+        assert!(!tty_thuoc_tai_khoan_khac(&chu, "/dev/ttys000", "acc9"));
+        assert!(!tty_thuoc_tai_khoan_khac(&chu, "ttys009", "acc8"));
+    }
+
+    /// Không đo được tuổi phiên = không chứng minh được "vừa mở" ⟹ KHÔNG ghép.
+    #[test]
+    fn ghep_de_bai_khong_ro_tuoi_thi_khong_ghep() {
+        let de = "cd /w && đọc brief.md rồi làm theo, dải cổng riêng cho từng vai";
+        let tuis = vec![(
+            "ttys020".to_string(),
+            format!("/Users/x/.opencode/bin/opencode --prompt {de}"),
+        )];
+        let mut cau = BTreeMap::new();
+        cau.insert("ses_a".to_string(), de.to_string());
+        assert!(lien_ket_thieu(
+            &tuis,
+            &BTreeMap::new(),
+            &tap(&["ses_a"]),
+            &cau,
+            &BTreeMap::new(),
+            NOW
+        )
+        .is_empty());
     }
 
     /// Quang 13/11 mac: bảng hỏi opencode treo mà không báo. Khuôn bản ghi đo
