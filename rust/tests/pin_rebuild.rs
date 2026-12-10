@@ -310,3 +310,50 @@ fn removing_any_wire_turns_the_check_red() {
         }
     }
 }
+
+// ── Huba KHÔNG tự xoá tin ghim của chính nó ──────────────────────────────────
+
+#[test]
+fn a_pin_sitting_in_the_sent_book_is_not_due_for_deletion() {
+    use huba::telegram::{due_for_delete, skip_pinned};
+    // Sổ ghi tin ghim như mọi tin đã gửi; quá `delete_after_hours` ⟹ nó "đến hạn".
+    let now = 10_000_000;
+    let list = vec![(11, now - 37 * 3600), (22, now - 37 * 3600)];
+    let (due, gone) = due_for_delete(&list, now, 36);
+    assert!(gone.is_empty(), "37 giờ chưa tới trần 48 giờ: {gone:?}");
+    assert_eq!(due, vec![11, 22]);
+    // Tin đang ghim bị bỏ khỏi danh sách xoá; các tin khác giữ nguyên.
+    assert_eq!(skip_pinned(due, Some(22)), vec![11]);
+    // Chưa biết tin ghim (sổ trống/sổ cũ đọc hỏng) ⟹ không đổi gì.
+    assert_eq!(skip_pinned(vec![11, 22], None), vec![11, 22]);
+}
+
+fn prune_bo_tin_gim(src: &str) -> Result<(), String> {
+    let a = src.find("pub fn prune_sent(").ok_or("mất hàm prune_sent")?;
+    let rest = &src[a..];
+    let b = rest.find("\n}\n").ok_or("không thấy hết thân prune_sent")?;
+    let than = &rest[..b];
+    if !(than.contains("skip_pinned(") && than.contains("pinned_message(")) {
+        return Err("prune_sent xoá cả tin đang ghim".into());
+    }
+    Ok(())
+}
+
+/// Chỗ nối: `prune_sent` phải đọc sổ ghim trước khi xoá, kèm đối chứng ngược.
+/// Không có bài này thì `skip_pinned` xanh mà dây nối quên — đúng hình dạng đã
+/// xảy ra với tin ghim 13423 (bị dọn 36 h sau khi gửi).
+#[test]
+fn the_pruner_is_wired_to_skip_the_pinned_message() {
+    let p = concat!(env!("CARGO_MANIFEST_DIR"), "/src/telegram.rs");
+    let s = std::fs::read_to_string(p).unwrap_or_else(|e| panic!("KHÔNG ĐO ĐƯỢC: {p}: {e}"));
+    if let Err(e) = prune_bo_tin_gim(&s) {
+        panic!("{e}");
+    }
+    let neo = "let due = skip_pinned(due, crate::pipeline::pinned_message(db).map(|(m, _)| m));";
+    assert!(s.contains(neo), "đối chứng không tìm thấy dây nối: {neo}");
+    let hong = s.replacen(neo, "let due = due;", 1);
+    match prune_bo_tin_gim(&hong) {
+        Ok(()) => panic!("gỡ dây nối mà phép soi vẫn XANH — nó mù"),
+        Err(e) => assert!(e.contains("tin đang ghim"), "đỏ sai chỗ: {e}"),
+    }
+}

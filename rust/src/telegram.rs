@@ -555,6 +555,27 @@ pub fn due_for_delete(list: &[SentMsg], now: i64, after_hours: u64) -> (Vec<i64>
     (due, gone)
 }
 
+/// Bỏ tin ĐANG GHIM khỏi danh sách sắp xoá — hàm THUẦN, kiểm được không cần mạng.
+///
+/// 🔴 Đo 11/12 trên bản Linux: `telegram:sent` ghi cả `message_id` của tin ghim,
+/// nên `prune_sent` xoá chính nó đúng 36 giờ sau khi gửi. Bằng chứng trong log là
+/// chuỗi `pin_edit_failed … message to edit not found` cách nhau ~36 h (16/11,
+/// 17/11, 22/11, 24/11, 25/11, 27/11, 08/12, 10/12 14:12Z). Trên Mac chuyện này
+/// không lộ: buồng chat có đồng hồ tự xoá 24 h nên `pin_due_for_renew` thay tin
+/// TRƯỚC hạn. Ở bản Linux buồng không đặt đồng hồ (`auto_delete_sec: null`
+/// 178/178 lần đọc 13/11–10/12) ⟹ cửa ấy không bao giờ chạy, và đỉnh buồng trống
+/// cho tới lượt SỬA kế tiếp — đúng câu Hà hỏi 11/12: *"sao mất tin ghim rồi không
+/// tự tạo lại?"*.
+///
+/// Chỉ lọc `due` (đến hạn xoá), KHÔNG lọc `gone` (quá 48 h, không xoá được nữa):
+/// `gone` chỉ có nghĩa "bỏ khỏi sổ", tin vẫn nằm nguyên trong buồng chat.
+pub fn skip_pinned(due: Vec<i64>, pinned: Option<i64>) -> Vec<i64> {
+    match pinned {
+        Some(p) => due.into_iter().filter(|id| *id != p).collect(),
+        None => due,
+    }
+}
+
 /// Trần của `sendPhoto` — luật của Telegram.
 pub const TELEGRAM_PHOTO_MAX: u64 = 10 * 1024 * 1024;
 /// Trần của `sendDocument` — luật của Telegram.
@@ -824,6 +845,8 @@ pub fn prune_sent(cfg: &Config, db: &crate::db::Db) {
     };
     let now = chrono::Utc::now().timestamp();
     let (due, gone) = due_for_delete(&list, now, hours);
+    // Tin đang ghim không bao giờ là tin để dọn — xem `skip_pinned`.
+    let due = skip_pinned(due, crate::pipeline::pinned_message(db).map(|(m, _)| m));
     if due.is_empty() && gone.is_empty() {
         return;
     }
