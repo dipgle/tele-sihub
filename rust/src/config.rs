@@ -403,6 +403,18 @@ pub struct Config {
     #[serde(default = "default_true")]
     pub pin_following: bool,
 
+    /// Làm mới tin ghim sau bao nhiêu giờ, KỂ CẢ khi buồng chat không đặt đồng hồ
+    /// tự xoá. `0` = tắt (chỉ làm mới theo đồng hồ của buồng).
+    ///
+    /// 🔴 Hà 2026-12-11: *"trên tele mới cần chứ ở máy thì giải quyết được gì"* ·
+    /// *"ko có tele thì cần gì huba nữa"*. Tin ghim bị chủ máy xoá (hoặc xoá lịch
+    /// sử) thì Bot API KHÔNG báo cho bot, `getChat` vẫn trả tin cũ ⟹ không có sự
+    /// kiện nào để dựng lại (đo 16/10). Cách DUY NHẤT để nó tự hiện lại TRÊN
+    /// TELEGRAM là định kỳ gửi tin ghim MỚI (im lặng) rồi xoá tin cũ — buồng chat
+    /// không mọc thêm dòng, mà mất ghim thì tự có lại trong `pin_renew_hours`.
+    #[serde(default = "default_pin_renew_hours")]
+    pub pin_renew_hours: u64,
+
     #[serde(skip)]
     pub config_file: PathBuf,
     #[serde(skip)]
@@ -436,6 +448,7 @@ impl Default for Config {
             // là chuyện chủ máy phải cố ý khai, không phải thứ mọc sẵn.
             sudo_password_env: BTreeMap::new(),
             pin_following: true,
+            pin_renew_hours: default_pin_renew_hours(),
             config_file: PathBuf::new(),
             hub_home: PathBuf::new(),
         }
@@ -793,6 +806,12 @@ pub fn default_orphan_auto_close_min() -> u64 {
 
 fn default_true() -> bool {
     true
+}
+
+/// 2 giờ — xem [`Config::pin_renew_hours`]: mất ghim phía chủ máy thì tự hiện lại
+/// trong tối đa 2 giờ, không cần ai gõ gì trên Telegram.
+fn default_pin_renew_hours() -> u64 {
+    2
 }
 
 pub fn default_project_roots() -> Vec<String> {

@@ -59,27 +59,51 @@ fn a_pin_is_renewed_just_before_the_chat_timer_and_not_a_second_earlier() {
     let t = 86_400; // đo 16/10: message_auto_delete_time
     let gui = 1_000_000;
     let moc = gui + t - PIN_RENEW_BEFORE_SEC;
-    assert!(!pin_due_for_renew(Some(gui), moc - 1, Some(t)));
-    assert!(pin_due_for_renew(Some(gui), moc, Some(t)));
+    assert!(!pin_due_for_renew(Some(gui), moc - 1, Some(t), 0));
+    assert!(pin_due_for_renew(Some(gui), moc, Some(t), 0));
     // Đã quá hạn (huba nằm im qua mốc) vẫn là "phải thay".
-    assert!(pin_due_for_renew(Some(gui), gui + 2 * t, Some(t)));
+    assert!(pin_due_for_renew(Some(gui), gui + 2 * t, Some(t), 0));
 }
 
 #[test]
-fn no_known_age_or_no_timer_means_no_renewal() {
+fn no_known_age_means_no_renewal() {
     // Sổ cũ chưa có mốc gửi ⟹ không đoán tuổi của một tin.
-    assert!(!pin_due_for_renew(None, i64::MAX / 2, Some(86_400)));
-    // Buồng không đặt đồng hồ (getChat không có trường / bằng 0).
-    assert!(!pin_due_for_renew(Some(0), 10_000_000, None));
-    assert!(!pin_due_for_renew(Some(0), 10_000_000, Some(0)));
+    assert!(!pin_due_for_renew(
+        None,
+        i64::MAX / 2,
+        Some(86_400),
+        2 * 3600
+    ));
+    // Buồng không đặt đồng hồ VÀ không có trần ⟹ không có gì để làm mới.
+    assert!(!pin_due_for_renew(Some(0), 10_000_000, None, 0));
+    assert!(!pin_due_for_renew(Some(0), 10_000_000, Some(0), 0));
 }
 
 #[test]
 fn a_short_timer_still_waits_half_its_life() {
     // Đồng hồ ngắn hơn khoảng "thay sớm" ⟹ không được dựng lại ở MỌI vòng.
     let t = 600;
-    assert!(!pin_due_for_renew(Some(0), t / 2 - 1, Some(t)));
-    assert!(pin_due_for_renew(Some(0), t / 2, Some(t)));
+    assert!(!pin_due_for_renew(Some(0), t / 2 - 1, Some(t), 0));
+    assert!(pin_due_for_renew(Some(0), t / 2, Some(t), 0));
+}
+
+// ── Tin ghim tự hiện lại TRÊN TELEGRAM dù buồng không có đồng hồ tự xoá ──────
+
+#[test]
+fn a_pin_older_than_the_ceiling_is_renewed_even_without_a_chat_timer() {
+    // Hà 11/12: xoá tin phía chủ máy thì Bot API không báo (đo 16/10) ⟹ cửa duy
+    // nhất để tin tự hiện lại trên Telegram là định kỳ gửi tin MỚI. Buồng này
+    // KHÔNG đặt đồng hồ tự xoá (đo 11/12: `auto_delete_sec: null` 178/178 lần).
+    let tran = 2 * 3600;
+    let gui = 1_000_000;
+    let moc = gui + tran - PIN_RENEW_BEFORE_SEC;
+    assert!(!pin_due_for_renew(Some(gui), moc - 1, None, tran));
+    assert!(pin_due_for_renew(Some(gui), moc, None, tran));
+    // Trần NGẮN hơn đồng hồ của buồng ⟹ làm mới theo TRẦN, không chờ 24 giờ.
+    assert!(pin_due_for_renew(Some(gui), moc, Some(86_400), tran));
+    // Đồng hồ của buồng NGẮN hơn trần ⟹ vẫn theo đồng hồ (cái tới trước).
+    assert!(!pin_due_for_renew(Some(gui), gui + 299, Some(600), tran));
+    assert!(pin_due_for_renew(Some(gui), gui + 300, Some(600), tran));
 }
 
 // ── Nhịp của vòng nền: một lỗi dai dẳng không được thành một tin mỗi 10 giây ──
@@ -241,7 +265,7 @@ fn noi_dung(src: &str) -> Result<(), String> {
         return Err("on_bare_start không dựng lại tin gim".into());
     }
     let rp = than(src, "pub fn refresh_pin(").ok_or("mất hàm refresh_pin")?;
-    if !(rp.contains("pin_due_for_renew(") && rp.contains("pin_rebuild_bg(")) {
+    if !(rp.contains("pin_renew_reason(") && rp.contains("pin_rebuild_bg(")) {
         return Err("refresh_pin không thay tin gim sắp tới hạn".into());
     }
     let ap = than(src, "fn pin_apply(").ok_or("mất hàm pin_apply")?;
@@ -278,7 +302,7 @@ fn removing_any_wire_turns_the_check_red() {
             "không gọi on_bare_start",
         ),
         (
-            "if pin_due_for_renew(pinned_sent_at(db), now, dong_ho) {",
+            "if let Some(vi_sao) = pin_renew_reason(pinned_sent_at(db), now, dong_ho, tran_tuoi) {",
             "if false {",
             "refresh_pin không thay",
         ),

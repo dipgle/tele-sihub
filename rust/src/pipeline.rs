@@ -420,6 +420,8 @@ pub fn pin_book(db: &Db, message_id: i64, text: &str) {
 /// Lý do ghi vào `pin_rebuilt` — hằng để chỗ gọi đọc được trên một dòng.
 const VI_SAO_DA_MAT: &str = "tin gim đã mất (Telegram: not found)";
 const VI_SAO_SAP_HET_HAN: &str = "tin gim sắp tới hạn tự xoá của buồng chat";
+const VI_SAO_QUA_LAU: &str =
+    "tin gim tới trần tuổi của huba (tự làm mới để tin không mất phía chủ máy)";
 
 /// Telegram nói tin gim KHÔNG CÒN — bằng chứng, không phải một lượt hỏng.
 ///
@@ -434,21 +436,46 @@ pub fn pin_is_gone(err: &str) -> bool {
 /// Dựng lại tin gim bao lâu TRƯỚC khi đồng hồ tự xoá của buồng chat tới hạn.
 pub const PIN_RENEW_BEFORE_SEC: i64 = 30 * 60;
 
-/// Tin gim đã tới lúc phải thay bằng một tin mới chưa — hàm THUẦN.
+/// Tin gim đã tới lúc phải thay bằng một tin mới chưa — vì SAO, `None` = chưa.
 ///
-/// 🔴 Đồng hồ tự xoá của buồng chat xoá cả tin ĐANG GIM: đo 16/10,
-/// `message_auto_delete_time = 86400`, và log có đúng một lượt `pin_edit_failed
-/// … not found` mỗi ngày, ~24 giờ sau khi tin gim được gửi. Chờ nó mất rồi mới
-/// dựng là để đỉnh buồng TRỐNG một quãng — vá ở phía trước, không ở phía sau.
+/// 🔴 Hà 2026-12-11: *"trên tele mới cần chứ ở máy thì giải quyết được gì"* ·
+/// *"ko có tele thì cần gì huba nữa"*. Xoá tin phía chủ máy KHÔNG có tín hiệu
+/// nào từ Bot API (đo 16/10), nên cửa duy nhất để tin tự hiện lại TRÊN TELEGRAM
+/// là định kỳ gửi tin ghim MỚI (im lặng) rồi xoá tin cũ — trần tuổi
+/// `Config::pin_renew_hours`.
 ///
-/// Không biết mốc gửi (sổ cũ) hoặc buồng không đặt đồng hồ ⟹ `false`: không
-/// đoán tuổi của một tin. Đồng hồ ngắn bất thường thì ít nhất chờ nửa đời của
-/// nó, để không dựng lại ở mọi vòng.
-pub fn pin_due_for_renew(sent_at: Option<i64>, now: i64, chat_timer_sec: Option<i64>) -> bool {
-    match (sent_at, chat_timer_sec) {
-        (Some(d), Some(t)) if t > 0 => now - d >= (t - PIN_RENEW_BEFORE_SEC).max(t / 2),
-        _ => false,
-    }
+/// Hai trần, lấy cái tới TRƯỚC: ① đồng hồ tự xoá của buồng chat (`Some(t)`, đo
+/// 16/10 = 86400 s — nó xoá cả tin đang gim); ② trần tuổi của huba (mặc định
+/// 2 giờ). Chờ tin mất rồi mới dựng là để đỉnh buồng TRỐNG một quãng — vá ở
+/// phía trước, không ở phía sau. Đồng hồ ngắn bất thường thì ít nhất chờ nửa
+/// đời của nó, để không dựng lại ở mọi vòng. Không biết mốc gửi (sổ cũ) ⟹
+/// `None`: không đoán tuổi của một tin.
+pub fn pin_renew_reason(
+    sent_at: Option<i64>,
+    now: i64,
+    chat_timer_sec: Option<i64>,
+    max_age_sec: i64,
+) -> Option<&'static str> {
+    let gui = sent_at?;
+    let dong_ho = chat_timer_sec.filter(|t| *t > 0);
+    let tran = (max_age_sec > 0).then_some(max_age_sec);
+    let (t, vi_sao) = match (dong_ho, tran) {
+        (Some(g), Some(m)) if g <= m => (g, VI_SAO_SAP_HET_HAN),
+        (Some(g), None) => (g, VI_SAO_SAP_HET_HAN),
+        (_, Some(m)) => (m, VI_SAO_QUA_LAU),
+        (None, None) => return None,
+    };
+    (now - gui >= (t - PIN_RENEW_BEFORE_SEC).max(t / 2)).then_some(vi_sao)
+}
+
+/// [`pin_renew_reason`] dưới dạng có/không.
+pub fn pin_due_for_renew(
+    sent_at: Option<i64>,
+    now: i64,
+    chat_timer_sec: Option<i64>,
+    max_age_sec: i64,
+) -> bool {
+    pin_renew_reason(sent_at, now, chat_timer_sec, max_age_sec).is_some()
 }
 
 /// Nhịp tối thiểu giữa hai lần VÒNG NỀN tự dựng lại tin gim — nhân đôi sau mỗi
@@ -749,8 +776,9 @@ pub fn refresh_pin(db: &Db, cfg: &Config, live: &crate::sessions::SessionsSnapsh
     // lần (`chat_auto_delete_sec` giữ bản đọc), nên vế này không tốn mạng.
     let now = chrono::Utc::now().timestamp();
     let dong_ho = crate::telegram::chat_auto_delete_sec(tg, now);
-    if pin_due_for_renew(pinned_sent_at(db), now, dong_ho) {
-        pin_rebuild_bg(db, tg, &sid, &moi, VI_SAO_SAP_HET_HAN);
+    let tran_tuoi = (cfg.pin_renew_hours as i64) * 3600;
+    if let Some(vi_sao) = pin_renew_reason(pinned_sent_at(db), now, dong_ho, tran_tuoi) {
+        pin_rebuild_bg(db, tg, &sid, &moi, vi_sao);
         return;
     }
     if moi == cu {
