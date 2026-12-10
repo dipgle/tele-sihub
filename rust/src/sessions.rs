@@ -7146,6 +7146,18 @@ pub fn snapshot(cfg: &Config) -> SessionsSnapshot {
             }
         }
     }
+    // Chủ của tty theo chính TUI đang sống (argv `--session`) — độc lập với
+    // `windows.json` của từng tài khoản, xem `opencode::phien_theo_tty`.
+    // `ps` mù ⟹ None (không ẩn hàng nào theo phép đo này).
+    let phien_tren_tty: Option<std::collections::BTreeMap<String, String>> = procs.ok.then(|| {
+        let tuis: Vec<(String, String)> = procs
+            .by_pid
+            .values()
+            .filter(|p| is_opencode_tui(&p.command))
+            .map(|p| (p.tty.clone(), p.command.clone()))
+            .collect();
+        crate::opencode::phien_theo_tty(&tuis)
+    });
     for account in oc_accounts.iter() {
         if !account.is_opencode() {
             continue;
@@ -7205,6 +7217,7 @@ pub fn snapshot(cfg: &Config) -> SessionsSnapshot {
             );
         }
         let mut an: Vec<String> = Vec::new();
+        let mut nhuong_phien_khac: Vec<String> = Vec::new();
         let kho_ids: HashSet<String> = rows.iter().map(|s| s.id.clone()).collect();
         // Cửa sổ huba không tự mở (`huba lenh-mo` ⟹ `acc-mo-vai.sh`) — ghép từ
         // `--session <id>` của TUI đang sống, xem `opencode::lien_ket_thieu`.
@@ -7282,11 +7295,20 @@ pub fn snapshot(cfg: &Config) -> SessionsSnapshot {
                 let nhuong = binding.is_some_and(|b| {
                     !crate::opencode::tty_cua_lien_ket_moi_nhat(&bindings, &s.id, b)
                 });
+                // Hàng này giữ một tty mà TUI đang sống khai một phiên KHÁC —
+                // bất kể tài khoản. Sổ liên kết chỉ là trí nhớ; argv là sự thật.
+                let tty_bi_giu = phien_tren_tty
+                    .as_ref()
+                    .is_some_and(|m| crate::opencode::tty_bi_phien_khac_giu(m, &tty, &s.id));
                 if tty.is_empty()
                     || nhuong
+                    || tty_bi_giu
                     || crate::opencode::tty_thuoc_tai_khoan_khac(&chu_tty, &tty, &account.name)
                     || !song.contains(tty.trim_start_matches("/dev/"))
                 {
+                    if tty_bi_giu {
+                        nhuong_phien_khac.push(s.id.chars().take(12).collect());
+                    }
                     an.push(s.id.chars().take(12).collect());
                     continue;
                 }
@@ -7323,7 +7345,17 @@ pub fn snapshot(cfg: &Config) -> SessionsSnapshot {
         // Cửa sổ `/new` không đề bài: id đặt trước, kho chưa có hàng (opencode
         // sinh phiên ở câu đầu). Dựng hàng từ liên kết để con trỏ, `/type`,
         // `/shot`, `/close` có một cái tên DUY NHẤT suốt đời phiên.
-        let cho = crate::opencode::phien_cho_cau_dau(&bindings, &kho_ids, tui_song.as_ref());
+        let cho: Vec<(String, crate::opencode::WindowBinding)> =
+            crate::opencode::phien_cho_cau_dau(&bindings, &kho_ids, tui_song.as_ref())
+                .into_iter()
+                // Cửa sổ chờ câu đầu vẫn hiện, TRỪ khi tty ấy đã bị một phiên
+                // khác giữ theo argv — liên kết chờ ấy là di vật của cửa sổ cũ.
+                .filter(|(id, b)| {
+                    !phien_tren_tty
+                        .as_ref()
+                        .is_some_and(|m| crate::opencode::tty_bi_phien_khac_giu(m, &b.tty, id))
+                })
+                .collect();
         if !cho.is_empty() {
             logging::info(
                 "opencode_pending_rows",
@@ -7371,7 +7403,8 @@ pub fn snapshot(cfg: &Config) -> SessionsSnapshot {
             logging::info(
                 "opencode_dead_rows_hidden",
                 json!({ "account": account.name, "count": an.len(), "ids": an,
-                        "why": "không có TUI `opencode` sống ở tty liên kết — phiên đã tắt (hoặc chưa gắn cửa sổ)" }),
+                        "tty_bi_phien_khac": nhuong_phien_khac,
+                        "why": "tty liên kết không còn của hàng này — phiên đã tắt, hoặc tty đã được một phiên KHÁC (bất kể tài khoản) dùng lại" }),
             );
         }
     }

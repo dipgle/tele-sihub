@@ -1456,6 +1456,62 @@ pub fn tty_thuoc_tai_khoan_khac(
         .is_some_and(|(cua, _)| cua != tai_khoan)
 }
 
+/// Bản đồ TOÀN MÁY `tty → session_id` của các TUI `opencode` đang sống, ghép
+/// từ `--session <id>` trong argv (cùng phép đọc với [`lien_ket_thieu`]).
+///
+/// 🔴 Vì sao phải có, dù đã có [`tty_thuoc_tai_khoan_khac`] (đo 10/12 22:4x):
+/// `windows.json` là TRÍ NHỚ của huba cho MỘT tài khoản; TUI đang chạy là sự
+/// thật của cả máy. Ba hàng acc8 chết từ 13–21/11 vẫn hiện «đang sống» vì
+/// `pts/8`/`pts/2`/`pts/24` nay thuộc phiên acc9 — mà bản cài lúc ấy chỉ so
+/// liên kết TRONG CÙNG tài khoản. Bản đồ này độc lập với `windows.json`: TUI
+/// khai phiên nào thì tty ấy thuộc phiên ấy, bất kể sổ liên kết nói gì.
+///
+/// Ba luật, đều không bịa:
+/// * TUI không có `--session` (cửa sổ mở trước bản vá 13/11) không vào bản đồ
+///   — không suy được nó là phiên nào thì không ẩn hàng nào (luật 11b).
+/// * Hai TUI khác phiên trên CÙNG một tty là mâu thuẫn: bỏ tty ấy khỏi bản đồ
+///   và nói ra, thay vì chọn bừa một chủ rồi ẩn oan phiên thật.
+/// * `ps` mù ⟹ người gọi truyền danh sách rỗng, bản đồ rỗng.
+pub fn phien_theo_tty(tuis: &[(String, String)]) -> BTreeMap<String, String> {
+    let mut m: BTreeMap<String, String> = BTreeMap::new();
+    let mut xung_dot: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (tty, command) in tuis {
+        let t = tty.trim_start_matches("/dev/");
+        if t.is_empty() {
+            continue;
+        }
+        let Some(id) = session_trong_argv(command) else {
+            continue;
+        };
+        if xung_dot.contains(t) {
+            continue;
+        }
+        match m.get(t) {
+            Some(cu) if cu != &id => {
+                crate::logging::warn(
+                    "opencode_tty_hai_phien",
+                    json!({ "tty": t, "a": cu, "b": id,
+                            "effect": "không ẩn hàng nào theo argv ở tty này" }),
+                );
+                m.remove(t);
+                xung_dot.insert(t.to_string());
+            }
+            Some(_) => {}
+            None => {
+                m.insert(t.to_string(), id);
+            }
+        }
+    }
+    m
+}
+
+/// Hàng phiên `id` đang đứng trên `tty` có bị một phiên KHÁC giữ không — bất kể
+/// tài khoản (bản đồ từ [`phien_theo_tty`]).
+pub fn tty_bi_phien_khac_giu(chu: &BTreeMap<String, String>, tty: &str, id: &str) -> bool {
+    chu.get(tty.trim_start_matches("/dev/"))
+        .is_some_and(|khac| khac != id)
+}
+
 pub fn session_trong_argv(command: &str) -> Option<String> {
     let mut it = command.split_whitespace();
     while let Some(t) = it.next() {
@@ -2370,6 +2426,59 @@ mod tests {
         assert!(tty_thuoc_tai_khoan_khac(&chu, "ttys000", "acc8"));
         assert!(!tty_thuoc_tai_khoan_khac(&chu, "/dev/ttys000", "acc9"));
         assert!(!tty_thuoc_tai_khoan_khac(&chu, "ttys009", "acc8"));
+    }
+
+    /// 🔴 Đo 10/12 22:4x: ba hàng acc8 chết từ 13–21/11 vẫn hiện «đang sống» vì
+    /// `pts/8`/`pts/2`/`pts/24` được acc9 dùng lại — sổ liên kết của acc8 không
+    /// biết chủ mới, chỉ argv của TUI đang chạy biết. Hàng cùng tài khoản vẫn
+    /// theo luật cũ (`tty_cua_lien_ket_moi_nhat`, bài ngay dưới).
+    #[test]
+    fn tty_dung_lai_boi_phien_khac_bi_an_du_hai_tai_khoan() {
+        let tuis = vec![
+            (
+                "pts/8".to_string(),
+                "/x/opencode --standalone --session ses_acc9moi --prompt …".to_string(),
+            ),
+            (
+                "pts/2".to_string(),
+                "/x/opencode --standalone --prompt dwork/dci".to_string(),
+            ),
+        ];
+        let chu = phien_theo_tty(&tuis);
+        // (a) hai tài khoản cùng một tty: hàng cũ của acc8 phải nhượng.
+        assert!(tty_bi_phien_khac_giu(&chu, "pts/8", "ses_acc8cu"));
+        assert!(tty_bi_phien_khac_giu(&chu, "/dev/pts/8", "ses_acc8cu"));
+        // (c) hàng THẬT của phiên đang sống vẫn hiện.
+        assert!(!tty_bi_phien_khac_giu(&chu, "pts/8", "ses_acc9moi"));
+        // TUI chỉ có `--prompt` (cửa sổ mở trước bản vá 13/11): không suy được
+        // chủ ⟹ không ẩn hàng nào (luật 11b).
+        assert!(!chu.contains_key("pts/2"));
+        assert!(!tty_bi_phien_khac_giu(&chu, "pts/2", "ses_acc8cu"));
+        // tty lạ ⟹ không ẩn.
+        assert!(!tty_bi_phien_khac_giu(&chu, "pts/99", "ses_acc8cu"));
+    }
+
+    /// Hai TUI khác phiên trên CÙNG tty là mâu thuẫn: không chọn bừa một chủ
+    /// rồi ẩn oan phiên thật — bỏ tty ấy khỏi bản đồ và NÓI ra.
+    #[test]
+    fn tty_hai_phien_mau_thuan_thi_khong_an_oan() {
+        let tuis = vec![
+            (
+                "pts/3".to_string(),
+                "/x/opencode --session ses_a".to_string(),
+            ),
+            (
+                "pts/3".to_string(),
+                "/x/opencode --session ses_b".to_string(),
+            ),
+            (
+                "pts/3".to_string(),
+                "/x/opencode --session ses_c".to_string(),
+            ),
+        ];
+        let chu = phien_theo_tty(&tuis);
+        assert!(!chu.contains_key("pts/3"), "hai chủ ⟹ không chọn bừa");
+        assert!(!tty_bi_phien_khac_giu(&chu, "pts/3", "ses_a"));
     }
 
     /// Không đo được tuổi phiên = không chứng minh được "vừa mở" ⟹ KHÔNG ghép.
