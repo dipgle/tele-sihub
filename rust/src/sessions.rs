@@ -974,6 +974,29 @@ pub fn label_sessions(rows: &mut [LiveSession], root: &Path) {
     }
 }
 
+/// Gắn VIỆC đang làm vào nhãn đã GHIM — thay đuôi mã ngắn của phiên.
+///
+/// 🔴 Review 11/12 (chủ máy chốt): phiên opencode đang chạy lệnh vẫn mang nhãn
+/// «idle» vì `ten_phien::apply_pins` đóng băng CẢ nhãn (kể cả đuôi `·<việc>`
+/// lúc ghim) và nó chạy SAU `label_sessions` — `doing` đã đúng mà thẻ Telegram
+/// vẫn đọc nhãn cũ. Hàm này chạy SAU phép ghim: cắt đuôi mã ngắn (`·d9c21d5b`)
+/// rồi gắn việc đang làm. Nhãn không có đuôi mã thì nối thêm.
+///
+/// Chỉ dùng cho hàng opencode ĐANG có việc — phiên Claude giữ nguyên nhãn ghim
+/// (đuôi `ai-title` của nó là danh tính, không phải tiến trình).
+pub fn nhan_co_duoi_viec(label: &str, doing: &str, sid: &str) -> String {
+    let doing = crate::exec::truncate(doing.trim(), 34);
+    if doing.is_empty() {
+        return label.to_string();
+    }
+    let duoi_id = format!("·{}", short_id(sid));
+    let base = label.strip_suffix(&duoi_id).unwrap_or(label);
+    if base.ends_with(&format!("·{doing}")) {
+        return base.to_string();
+    }
+    format!("{base}·{doing}")
+}
+
 /// Nhãn để hiện, cho những chỗ cầm một hàng RỜI khỏi ảnh chụp.
 ///
 /// Sổ `watch` cũ và các hàng dựng tay trong test không có `label`. Rơi về
@@ -1615,6 +1638,9 @@ fn la_vo_lenh(cmd: &str) -> bool {
 struct Proc {
     ppid: i64,
     tty: String,
+    /// Số giây tiến trình đã chạy (cột `etime` của `ps`). `None` = không đọc
+    /// được (Windows, hoặc dòng `ps` lạ) — không được đọc thành 0.
+    elapsed_sec: Option<i64>,
     command: String,
 }
 
@@ -1646,7 +1672,17 @@ impl Procs {
             Ok(rows) => {
                 let by_pid = ps_rows_from_windows(&rows, crate::keys_win::has_console_window)
                     .into_iter()
-                    .map(|(pid, ppid, tty, command)| (pid, Proc { ppid, tty, command }))
+                    .map(|(pid, ppid, tty, command)| {
+                        (
+                            pid,
+                            Proc {
+                                ppid,
+                                tty,
+                                elapsed_sec: None,
+                                command,
+                            },
+                        )
+                    })
                     .collect();
                 Procs { by_pid, ok: true }
             }
@@ -1664,7 +1700,7 @@ impl Procs {
     fn read() -> Procs {
         let out = run(
             "ps",
-            &["-eo", "pid=,ppid=,tty=,command="],
+            &["-eo", "pid=,ppid=,tty=,etime=,command="],
             RunOpts {
                 timeout: Some(Duration::from_secs(10)),
                 ..Default::default()
@@ -1684,7 +1720,7 @@ impl Procs {
         let mut by_pid = HashMap::new();
         let mut unparsed = 0usize;
         for line in stdout.lines() {
-            match parse_ps_row(line) {
+            match parse_ps_row_etime(line).or_else(|| parse_ps_row(line)) {
                 Some((pid, p)) => {
                     by_pid.insert(pid, p);
                 }
@@ -1753,6 +1789,40 @@ impl Procs {
             cur = p.ppid;
         }
         false
+    }
+
+    /// Tiến trình ĐANG CHẠY của một phiên opencode: con của `opencode serve`,
+    /// trừ con SỐNG SUỐT PHIÊN (MCP `project-agent`).
+    ///
+    /// 🔴 Review 11/12: `ses_d9c21d5b` chạy `kiem-nhanh` 17 phút mà thẻ ghi
+    /// "idle 10p". Cây thật đo trên máy: TUI 292298 → `opencode serve` 292319 →
+    /// `/bin/bash -c cd … && bash …/cong-node chay …` 301083. Vỏ `/bin/bash -c`
+    /// KHÔNG mang `-lc` lẫn `shell-snapshots` nên `la_vo_lenh` bỏ sót; mà hàng
+    /// opencode mang `pid` = TUI nên `running_shell` cũng không thấy. Cùng lúc
+    /// server nào cũng có con `project-agent` sống suốt phiên ⟹ "có con" một
+    /// mình là bằng chứng SAI; phải trừ MCP.
+    ///
+    /// Trả `(pid, Proc)` của con NÔNG NHẤT khớp vỏ lệnh (để `doing` đọc được
+    /// tên lệnh), không có vỏ thì lấy con đầu tiên không phải MCP.
+    fn opencode_tool_process(&self, tui_pid: i64) -> Option<(i64, &Proc)> {
+        if tui_pid <= 0 || !self.ok {
+            return None;
+        }
+        let server = self
+            .by_pid
+            .iter()
+            .find(|(_, p)| p.ppid == tui_pid && is_opencode_serve(&p.command))
+            .map(|(id, _)| *id)?;
+        let mut ung: Vec<(i64, &Proc)> = self
+            .by_pid
+            .iter()
+            .filter(|(id, p)| {
+                **id != server && self.duoi_goc(**id, server) && !la_mcp_song_suot(&p.command)
+            })
+            .map(|(id, p)| (*id, p))
+            .collect();
+        ung.sort_by_key(|(id, p)| (!la_vo_lenh(&p.command), *id));
+        ung.first().map(|(id, p)| (*id, *p))
     }
 
     /// Where a live session is hosted, decided by the process behind its pid.
@@ -1868,7 +1938,201 @@ pub fn ps_rows_from_windows(
 #[cfg_attr(windows, allow(dead_code))]
 fn parse_ps_row(line: &str) -> Option<(i64, Proc)> {
     let (pid, ppid, tty, command) = parse_ps_line(line)?;
-    Some((pid, Proc { ppid, tty, command }))
+    Some((
+        pid,
+        Proc {
+            ppid,
+            tty,
+            command,
+            ..Default::default()
+        },
+    ))
+}
+
+/// `[[dd-]hh:]mm:ss` → số giây — cột `etime` của `ps` in ra đúng dạng này trên
+/// cả macOS lẫn Linux (khác `etimes`, chỉ Linux có).
+pub fn parse_etime(s: &str) -> Option<i64> {
+    let s = s.trim();
+    let (days, rest) = match s.split_once('-') {
+        Some((d, r)) => (d.parse::<i64>().ok()?, r),
+        None => (0, s),
+    };
+    let parts: Vec<i64> = rest
+        .split(':')
+        .map(|p| p.parse::<i64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    let (h, m, sec) = match parts.as_slice() {
+        [m, sec] => (0, *m, *sec),
+        [h, m, sec] => (*h, *m, *sec),
+        _ => return None,
+    };
+    Some(days * 86_400 + h * 3600 + m * 60 + sec)
+}
+
+/// Dòng `ps -eo pid=,ppid=,tty=,etime=,command=` → `(pid, Proc)`.
+fn parse_ps_row_etime(line: &str) -> Option<(i64, Proc)> {
+    let rest = line.trim_start();
+    let (pid, rest) = rest.split_once(char::is_whitespace)?;
+    let (ppid, rest) = rest.trim_start().split_once(char::is_whitespace)?;
+    let (tty, rest) = rest.trim_start().split_once(char::is_whitespace)?;
+    let (etime, cmd) = rest.trim_start().split_once(char::is_whitespace)?;
+    Some((
+        pid.parse().ok()?,
+        Proc {
+            ppid: ppid.parse().ok()?,
+            tty: tty.to_string(),
+            elapsed_sec: parse_etime(etime),
+            command: cmd.trim_start().to_string(),
+        },
+    ))
+}
+
+/// Bóc vỏ của công cụ chạy lệnh để lấy câu lệnh BÊN TRONG.
+///
+/// opencode chạy công cụ Bash bằng `/bin/bash -c <lệnh>` (đo 11/12), Claude
+/// bằng `/bin/zsh -c source …/shell-snapshots/…`. Hai dạng ấy khác nhau, nên
+/// chỗ đọc TÊN lệnh (`doing`) phải bóc được cả hai.
+fn boc_vo_lenh(cmd: &str) -> &str {
+    let t = cmd.trim();
+    for vo in [
+        "/bin/zsh +o nomatch -c ",
+        "/bin/bash -lc ",
+        "/bin/bash -c ",
+        "/bin/zsh -lc ",
+        "/bin/zsh -c ",
+        "/bin/sh -c ",
+    ] {
+        if let Some(rest) = t.strip_prefix(vo) {
+            return rest;
+        }
+    }
+    t
+}
+
+fn basename(s: &str) -> &str {
+    s.rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(s)
+        .trim_matches('"')
+        .trim_matches('\'')
+}
+
+fn la_trinh_thong_dich(ten: &str) -> bool {
+    matches!(
+        ten,
+        "bash"
+            | "sh"
+            | "zsh"
+            | "node"
+            | "nodejs"
+            | "python"
+            | "python3"
+            | "perl"
+            | "ruby"
+            | "deno"
+            | "bun"
+            | "env"
+            | "time"
+            | "nice"
+            | "sudo"
+            | "timeout"
+            | "xargs"
+            | "command"
+            | "exec"
+    )
+}
+
+/// Đối số của `timeout`/`nice` là SỐ (`timeout 180 huba …`) — bỏ qua để lấy
+/// đúng tên lệnh, không hiện "timeout · 0 phút".
+fn la_doi_so(t: &str) -> bool {
+    !t.is_empty()
+        && t.chars()
+            .all(|c| c.is_ascii_digit() || c == '.' || c == '-' || c == '+')
+}
+
+/// Tên lệnh NGẮN để hiện trong `doing` — `sleep 120` → `sleep`,
+/// `bash …/cong-node chay …` → `cong-node`.
+///
+/// Bỏ `cd …` (đổi thư mục, không phải việc), bỏ phép gán env, bỏ trình thông
+/// dịch (`bash`/`node`/`python3`…) để lấy tên TỆP nó chạy. Rỗng = không đọc
+/// được lệnh nào — chỗ gọi để `doing` rỗng, không bịa chữ.
+pub fn ten_lenh_dang_chay(cmd: &str) -> String {
+    let trong = boc_vo_lenh(cmd);
+    for doan in trong.split(['&', ';', '|', '\n']) {
+        let toks: Vec<&str> = doan.split_whitespace().collect();
+        let mut i = 0;
+        while i < toks.len()
+            && ((toks[i].contains('=') && !toks[i].starts_with('-'))
+                || matches!(toks[i], "do" | "then" | "else" | "{"))
+        {
+            i += 1;
+        }
+        let Some(dau) = toks.get(i).copied() else {
+            continue;
+        };
+        // Đầu khối / cuối khối shell: không phải một lệnh.
+        if matches!(
+            dau,
+            "for" | "while" | "until" | "if" | "done" | "fi" | "esac" | "}"
+        ) {
+            continue;
+        }
+        if dau == "cd" {
+            continue;
+        }
+        let mut ten = basename(dau);
+        if la_trinh_thong_dich(ten) {
+            if let Some(x) = toks[i + 1..]
+                .iter()
+                .find(|x| !x.starts_with('-') && !la_doi_so(x))
+            {
+                ten = basename(x);
+            }
+        }
+        let ten = ten
+            .trim_end_matches(".mjs")
+            .trim_end_matches(".cjs")
+            .trim_end_matches(".js")
+            .trim_end_matches(".ts")
+            .trim_end_matches(".py");
+        if !ten.is_empty() {
+            return ten.to_string();
+        }
+    }
+    String::new()
+}
+
+/// Chữ `doing` của một phiên đang chạy lệnh: `<tên> · <N> phút`.
+///
+/// Dưới một phút thì nói *"dưới 1 phút"*, KHÔNG làm tròn lên — `sleep 5` chạy 5
+/// giây mà ghi "1 phút" là một câu sai về thời gian, đúng thứ `truoc_day` đã
+/// tránh bằng "vừa xong".
+pub fn doing_lenh_dang_chay(cmd: &str, giay: Option<i64>) -> String {
+    let ten = ten_lenh_dang_chay(cmd);
+    if ten.is_empty() {
+        return String::new();
+    }
+    match giay {
+        Some(g) if g < 60 => format!("{ten} · dưới 1 phút"),
+        Some(g) => format!("{ten} · {} phút", g / 60),
+        None => ten,
+    }
+}
+
+/// Con SỐNG SUỐT PHIÊN (MCP `project-agent`) — không phải bằng chứng "đang chạy
+/// một lệnh". Mọi server opencode đều có con này (đo 11/12: 5/5 server).
+fn la_mcp_song_suot(cmd: &str) -> bool {
+    cmd.contains("project-agent")
+}
+
+/// Dòng lệnh này có phải dịch vụ `opencode serve` của một TUI không.
+fn is_opencode_serve(cmd: &str) -> bool {
+    let mut it = cmd.split_whitespace();
+    let Some(prog) = it.next() else {
+        return false;
+    };
+    Path::new(prog).file_name().and_then(|n| n.to_str()) == Some("opencode")
+        && it.next() == Some("serve")
 }
 
 /// Dòng lệnh này có phải chính CLI `claude` không.
@@ -7332,7 +7596,21 @@ pub fn snapshot(cfg: &Config) -> SessionsSnapshot {
                 })
                 .map(|(id, _)| *id)
                 .unwrap_or(0);
-            if procs.running_shell(row.pid) && !row.working {
+            if let Some((tool_pid, p)) = procs.opencode_tool_process(row.pid) {
+                if !row.working {
+                    crate::logging::info(
+                        "opencode_busy_by_tool",
+                        json!({ "session": row.session_id, "pid": row.pid,
+                                "tool_pid": tool_pid,
+                                "cmd": crate::exec::truncate(&p.command, 120),
+                                "why": "con của `opencode serve` đang chạy — sổ busy/idle chưa cập nhật trong lượt" }),
+                    );
+                }
+                row.working = true;
+                // `doing` = đúng thứ khung nhãn đang đọc (sessions.rs `label_sessions`),
+                // nên Telegram, `huba sessions` và portal nói cùng một câu.
+                row.doing = doing_lenh_dang_chay(&p.command, p.elapsed_sec);
+            } else if procs.running_shell(row.pid) && !row.working {
                 crate::logging::info(
                     "opencode_busy_by_shell",
                     json!({ "session": row.session_id, "pid": row.pid,
@@ -7442,6 +7720,14 @@ pub fn snapshot(cfg: &Config) -> SessionsSnapshot {
             root_name,
             chrono::Utc::now().timestamp(),
         );
+    }
+    // 🔴 SAU phép ghim: đuôi VIỆC là thứ SỐNG, không được đóng băng theo sổ ghim
+    // — nếu không, phiên opencode đang chạy lệnh vẫn mang nhãn «idle» trên thẻ
+    // Telegram (review 11/12). Xem `nhan_co_duoi_viec`.
+    for r in out.sessions.iter_mut() {
+        if r.kind == "opencode" && !r.doing.trim().is_empty() {
+            r.label = nhan_co_duoi_viec(&r.label, &r.doing, &r.session_id);
+        }
     }
     out.hidden_editor = hidden_editor;
     if hidden_editor > 0 {
@@ -11820,6 +12106,7 @@ mod shell_cua_phien_tests {
         Proc {
             ppid,
             tty: "ttys000".to_string(),
+            elapsed_sec: None,
             command: cmd.to_string(),
         }
     }
@@ -11899,5 +12186,214 @@ mod shell_cua_phien_tests {
         r.by_pid
             .insert(401, px(400, "/bin/zsh +o nomatch -c việc dài"));
         assert!(!r.running_shell(400));
+    }
+}
+
+#[cfg(test)]
+mod doing_va_tien_trinh_con_tests {
+    use super::*;
+
+    fn px(ppid: i64, giay: i64, cmd: &str) -> Proc {
+        Proc {
+            ppid,
+            tty: "??".to_string(),
+            elapsed_sec: Some(giay),
+            command: cmd.to_string(),
+        }
+    }
+
+    // ── `etime` của `ps` — cả macOS lẫn Linux in cùng dạng ──────────────────
+    #[test]
+    fn etime_reads_minutes_hours_and_days() {
+        assert_eq!(parse_etime("01:30"), Some(90));
+        assert_eq!(parse_etime("1:02:03"), Some(3723));
+        assert_eq!(
+            parse_etime("2-03:04:05"),
+            Some(2 * 86_400 + 3 * 3600 + 4 * 60 + 5)
+        );
+        assert_eq!(parse_etime("rubbish"), None);
+    }
+
+    // ── Tên lệnh cho `doing`: đúng cái đang chạy, không phải `cd` ────────────
+    #[test]
+    fn the_running_command_is_named_not_its_directory_or_interpreter() {
+        assert_eq!(ten_lenh_dang_chay("/bin/bash -c sleep 120"), "sleep");
+        // Dây thật của `ses_d9c21d5b` (đo 11/12): `cd … && bash …/cong-node chay …`.
+        let day = "/bin/bash -c cd /mnt/data/projects/dwork/dev-worklist && bash ~/projects/scripts/cong-node chay cong --het-gio 20000 -- node scripts/kiem-nhanh.mjs --truoc-khai --tran-giay 900 2>&1 | tee .tmp/x | tail -400";
+        assert_eq!(ten_lenh_dang_chay(day), "cong-node");
+        // Lệnh trần không có vỏ shell, và tệp có đuôi.
+        assert_eq!(
+            ten_lenh_dang_chay("node scripts/kiem-nhanh.mjs --truoc-khai"),
+            "kiem-nhanh"
+        );
+        // Gán env đứng trước lệnh.
+        assert_eq!(
+            ten_lenh_dang_chay("/bin/zsh +o nomatch -c CI=1 ./gate.sh"),
+            "gate.sh"
+        );
+        // `timeout 180 <lệnh>`: số là đối số của timeout, không phải tên lệnh.
+        assert_eq!(
+            ten_lenh_dang_chay("/bin/bash -c timeout 180 rust/target/debug/huba sessions --json"),
+            "huba"
+        );
+        // Vòng lặp shell: đầu khối `for …` là không phải lệnh — lấy lệnh sau `do`.
+        assert_eq!(
+            ten_lenh_dang_chay(r#"/bin/bash -c for p in 1 2; do ps -eo pid=; done"#),
+            "ps"
+        );
+        assert_eq!(ten_lenh_dang_chay(""), "");
+    }
+
+    #[test]
+    fn doing_says_the_command_and_how_long_it_has_run() {
+        assert_eq!(
+            doing_lenh_dang_chay("/bin/bash -c sleep 120", Some(90)),
+            "sleep · 1 phút"
+        );
+        assert_eq!(
+            doing_lenh_dang_chay("/bin/bash -c sleep 120", Some(150)),
+            "sleep · 2 phút"
+        );
+        // Dưới một phút thì KHÔNG làm tròn lên — 5 giây không phải "1 phút".
+        assert_eq!(
+            doing_lenh_dang_chay("/bin/bash -c sleep 120", Some(5)),
+            "sleep · dưới 1 phút"
+        );
+        // Không đọc được tuổi tiến trình (Windows) ⟹ chỉ tên, KHÔNG bịa số.
+        assert_eq!(
+            doing_lenh_dang_chay("/bin/bash -c sleep 120", None),
+            "sleep"
+        );
+        assert_eq!(doing_lenh_dang_chay("", Some(90)), "");
+    }
+
+    // ── Con của `opencode serve`: có lệnh chạy thì thấy, MCP thì bỏ qua ──────
+    fn cay(tui: i64, con: &[(i64, i64, &str)]) -> Procs {
+        let mut p = Procs {
+            by_pid: Default::default(),
+            ok: true,
+        };
+        p.by_pid.insert(
+            tui,
+            px(
+                1,
+                3600,
+                "/home/x/.opencode/bin/opencode --standalone --prompt x",
+            ),
+        );
+        p.by_pid.insert(
+            tui + 1,
+            px(
+                tui,
+                3600,
+                "/home/x/.opencode/bin/opencode serve --stdio --port 0",
+            ),
+        );
+        for (id, etime, cmd) in con {
+            p.by_pid.insert(*id, px(tui + 1, *etime, cmd));
+        }
+        p
+    }
+
+    #[test]
+    fn a_tool_child_of_the_server_counts_as_running_and_is_named() {
+        // Cây thật 11/12: TUI 292298 → serve 292319 → bash -c 301083
+        // (+ project-agent 292455 sống suốt phiên).
+        let p = cay(
+            100,
+            &[
+                (102, 1_000_000, "/home/user1/huba/kem/bin/project-agent"),
+                (103, 1457, "/bin/bash -c cd /mnt/data/projects/dwork/dev-worklist && bash ~/projects/scripts/cong-node chay cong --het-gio 20000 -- node scripts/kiem-nhanh.mjs"),
+            ],
+        );
+        let (id, proc_) = p
+            .opencode_tool_process(100)
+            .expect("phải thấy lệnh đang chạy");
+        assert_eq!(id, 103);
+        assert_eq!(
+            doing_lenh_dang_chay(&proc_.command, proc_.elapsed_sec),
+            "cong-node · 24 phút"
+        );
+        // Lệnh `sleep 120` (đối chứng review (a)) — tên phải nêu `sleep`.
+        let s = cay(200, &[(202, 60, "/bin/bash -c sleep 120")]);
+        let (_, proc_) = s.opencode_tool_process(200).expect("sleep phải thấy");
+        assert_eq!(ten_lenh_dang_chay(&proc_.command), "sleep");
+    }
+
+    #[test]
+    fn only_the_long_lived_mcp_child_does_not_count_as_running() {
+        let p = cay(
+            100,
+            &[(102, 1_000_000, "/home/user1/huba/kem/bin/project-agent")],
+        );
+        assert!(
+            p.opencode_tool_process(100).is_none(),
+            "MCP sống suốt phiên KHÔNG phải lệnh đang chạy"
+        );
+        // Không có server (TUI chưa đẻ dịch vụ) ⟹ không đoán.
+        let mut q = Procs {
+            by_pid: Default::default(),
+            ok: true,
+        };
+        q.by_pid.insert(
+            300,
+            px(1, 3600, "/home/x/.opencode/bin/opencode --standalone"),
+        );
+        q.by_pid.insert(301, px(300, 60, "/bin/bash -c sleep 120"));
+        assert!(q.opencode_tool_process(300).is_none());
+        // `ps` hỏng = KHÔNG ĐO ĐƯỢC.
+        let mut r = cay(400, &[(402, 60, "/bin/bash -c sleep 120")]);
+        r.ok = false;
+        assert!(r.opencode_tool_process(400).is_none());
+    }
+
+    #[test]
+    fn the_live_task_replaces_the_frozen_id_suffix_after_the_pin_step() {
+        // Nhãn đã GHIM giữ đuôi mã ngắn — việc đang làm phải THAY đuôi ấy
+        // (review 11/12: `[dwork/worklist]·d9c21d5b` + kiem-nhanh đang chạy).
+        assert_eq!(
+            nhan_co_duoi_viec(
+                "[dwork/worklist]·d9c21d5b",
+                "cong-node · 36 phút",
+                "ses_d9c21d5b3ffflIcrdjO9gFfQnr"
+            ),
+            "[dwork/worklist]·cong-node · 36 phút"
+        );
+        // Nhãn không có đuôi mã (một phiên của dự án) ⟹ nối thêm.
+        assert_eq!(
+            nhan_co_duoi_viec("[huba]", "sleep · dưới 1 phút", "ses_x"),
+            "[huba]·sleep · dưới 1 phút"
+        );
+        // Hết việc ⟹ nhãn y nguyên, không để lại một đuôi chết.
+        assert_eq!(nhan_co_duoi_viec("[huba]", "", "ses_x"), "[huba]");
+        // Đã có đúng đuôi ấy ⟹ không nhân đôi.
+        assert_eq!(
+            nhan_co_duoi_viec("[huba]·sleep · 2 phút", "sleep · 2 phút", "ses_x"),
+            "[huba]·sleep · 2 phút"
+        );
+    }
+
+    // ── Phiên Claude KHÔNG đổi: phép dò mới chỉ dùng cho opencode ────────────
+    #[test]
+    fn the_claude_shell_verdict_is_untouched() {
+        let mut c = Procs {
+            by_pid: Default::default(),
+            ok: true,
+        };
+        c.by_pid
+            .insert(500, px(1, 3600, "claude --permission-mode auto"));
+        c.by_pid.insert(
+            501,
+            px(
+                500,
+                120,
+                "/bin/zsh -c source /Users/x/.claude/shell-snapshots/snapshot-zsh-1.sh",
+            ),
+        );
+        assert!(c.running_shell(500), "đường Claude vẫn như cũ");
+        assert!(
+            c.opencode_tool_process(500).is_none(),
+            "phiên Claude không đi đường opencode"
+        );
     }
 }
