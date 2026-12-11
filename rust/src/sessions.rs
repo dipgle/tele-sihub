@@ -1970,6 +1970,10 @@ pub fn parse_etime(s: &str) -> Option<i64> {
 }
 
 /// Dòng `ps -eo pid=,ppid=,tty=,etime=,command=` → `(pid, Proc)`.
+///
+/// Windows không có `ps` (đọc ToolHelp32) nên hàm này chỉ tồn tại trên Unix —
+/// thiếu `cfg` là `-D warnings` của cổng Windows đỏ vì "never used".
+#[cfg(not(windows))]
 fn parse_ps_row_etime(line: &str) -> Option<(i64, Proc)> {
     let rest = line.trim_start();
     let (pid, rest) = rest.split_once(char::is_whitespace)?;
