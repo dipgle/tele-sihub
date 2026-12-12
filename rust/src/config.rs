@@ -270,6 +270,22 @@ impl Default for NotifyCfg {
     }
 }
 
+/// Giờ YÊN: máy KHÔNG tự gửi tin Telegram trong khung này — xem `quiet.rs`.
+///
+/// Hà 12/12: *"cấu hình không gửi từ 22h tới 7h"*. Mỗi chuỗi là `HH:MM` theo
+/// giờ địa phương; chuỗi rỗng (hoặc sai) = tắt. Khung QUA ĐÊM (`22:00`→`07:00`)
+/// là trường hợp thật, không phải ngoại lệ — hàm tính xử đúng.
+///
+/// 🔴 Tin TRẢ LỜI LỆNH của chủ máy KHÔNG bị giữ: anh gõ lúc 23 giờ thì anh đang
+/// thức và đang chờ câu trả lời. Chỉ tin máy TỰ NÓI (vừa xong · vừa tắt · bàn
+/// giao · đóng hộ · mở cửa sổ mồ côi) đi qua cửa này.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct QuietCfg {
+    pub tu: String,
+    pub den: String,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Config {
@@ -304,6 +320,9 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub projects: BTreeMap<String, ProjectCfg>,
     pub notify: NotifyCfg,
+    /// Giờ yên — xem [`QuietCfg`]. Thiếu trong config cũ ⟹ TẮT.
+    #[serde(default)]
+    pub quiet_hours: QuietCfg,
     /// The `claude` executable used to LIST sessions (`sessions.rs`).
     #[serde(default = "default_claude_cli")]
     pub claude_cli: String,
@@ -436,6 +455,7 @@ impl Default for Config {
             confirm: ConfirmCfg::default(),
             projects: BTreeMap::new(),
             notify: NotifyCfg::default(),
+            quiet_hours: QuietCfg::default(),
             claude_cli: default_claude_cli(),
             opencode_cli: default_opencode_cli(),
             claude_accounts: vec![],

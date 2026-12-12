@@ -2055,6 +2055,13 @@ pub fn announce_changes(db: &Db, cfg: &Config, snap: &crate::sessions::SessionsS
             let ngan: String = crate::sessions::ma_lien_ket(&id);
             quick.push((format!("🔄 Chuyển sang {acc}"), format!("ho:{acc}:{ngan}")));
         }
+        // 🌙 GIỜ YÊN — máy không tự gọi chủ máy dậy (xem `quiet::duoc_gui_tu_dong`).
+        // Sổ canh vẫn cập nhật ở cuối vòng, nên trạng thái vẫn đọc được ở tin ghim
+        // và `/session`. Tin KHÔNG được phát lại lúc 7 giờ: một câu "vừa xong" của
+        // 23 giờ đọc lúc 7 giờ sáng là câu sai thời điểm.
+        if !crate::quiet::duoc_gui_tu_dong(cfg, "session_change", &text, now_local_min()) {
+            continue;
+        }
         match (buttons, crate::telegram::inbox()) {
             (Some((opts, multi, rest)), Some(tg)) => {
                 // 🔴 ☑ NGAY TẠI DÒNG LỰA CHỌN — Hà 2026-08-17, ảnh một tin tự
@@ -2749,15 +2756,36 @@ fn auto_handover(db: &Db, cfg: &Config, live: &crate::sessions::SessionsSnapshot
                 };
                 match (crate::telegram::inbox(), button) {
                     (Some(tg), Some(b)) => {
-                        if let Err(e) = tg.send_buttons(&msg, &[b]) {
-                            logging::error("auto_handover_telegram_failed", json!({ "err": e }));
+                        // 🌙 Giờ yên: giữ tin TỰ ĐỘNG (log trong `quiet`).
+                        if crate::quiet::duoc_gui_tu_dong(
+                            cfg,
+                            "auto_handover",
+                            &msg,
+                            now_local_min(),
+                        ) {
+                            if let Err(e) = tg.send_buttons(&msg, &[b]) {
+                                logging::error(
+                                    "auto_handover_telegram_failed",
+                                    json!({ "err": e }),
+                                );
+                            }
                         }
                     }
                     // Không có nút (hoặc không có inbox — `huba once` chạy tay):
                     // vẫn phải tới điện thoại, thà một tin không nút còn hơn im.
                     _ => {
-                        if let Err(e) = crate::confirm::tell(cfg, &msg) {
-                            logging::error("auto_handover_telegram_failed", json!({ "err": e }));
+                        if crate::quiet::duoc_gui_tu_dong(
+                            cfg,
+                            "auto_handover",
+                            &msg,
+                            now_local_min(),
+                        ) {
+                            if let Err(e) = crate::confirm::tell(cfg, &msg) {
+                                logging::error(
+                                    "auto_handover_telegram_failed",
+                                    json!({ "err": e }),
+                                );
+                            }
                         }
                     }
                 }
@@ -3007,15 +3035,20 @@ fn auto_switch_on_limit(db: &Db, cfg: &Config, live: &crate::sessions::SessionsS
         };
         match (crate::telegram::inbox(), button) {
             (Some(tg), Some(b)) => {
-                if let Err(e) = tg.send_buttons(&msg, &[b]) {
-                    logging::error("auto_limit_telegram_failed", json!({ "err": e }));
+                // 🌙 Giờ yên: giữ tin TỰ ĐỘNG (log trong `quiet`).
+                if crate::quiet::duoc_gui_tu_dong(cfg, "auto_limit", &msg, now_local_min()) {
+                    if let Err(e) = tg.send_buttons(&msg, &[b]) {
+                        logging::error("auto_limit_telegram_failed", json!({ "err": e }));
+                    }
                 }
             }
             // Không có nút (hoặc không có inbox — `huba once` chạy tay): vẫn phải
             // tới điện thoại, thà một tin không nút còn hơn im.
             _ => {
-                if let Err(e) = crate::confirm::tell(cfg, &msg) {
-                    logging::error("auto_limit_telegram_failed", json!({ "err": e }));
+                if crate::quiet::duoc_gui_tu_dong(cfg, "auto_limit", &msg, now_local_min()) {
+                    if let Err(e) = crate::confirm::tell(cfg, &msg) {
+                        logging::error("auto_limit_telegram_failed", json!({ "err": e }));
+                    }
                 }
             }
         }
@@ -6978,6 +7011,10 @@ pub fn ke_nhiem_tick(db: &Db, cfg: &Config, live: &crate::sessions::SessionsSnap
                     .is_some_and(|g| g >= KE_NHIEM_CU_RANH_SEC)
         });
         let noi = |chu: &str| {
+            // 🌙 Giờ yên: tin TỰ ĐỘNG ("phiên cũ đã tắt") không gọi ai dậy.
+            if !crate::quiet::duoc_gui_tu_dong(cfg, "ke_nhiem", chu, now_local_min()) {
+                return;
+            }
             if let Some(tg) = crate::telegram::inbox() {
                 if let Err(e) = tg.send_text(chu) {
                     logging::error("ke_nhiem_say_failed", json!({ "err": e }));
@@ -7398,9 +7435,11 @@ pub fn orphan_windows_tick(
         moi.len(),
         dong.join("\n")
     );
-    if let Some(tg) = crate::telegram::inbox() {
-        if let Err(e) = tg.send_text(&text) {
-            logging::error("orphan_say_failed", json!({ "err": e }));
+    if crate::quiet::duoc_gui_tu_dong(cfg, "orphan_windows", &text, now_local_min()) {
+        if let Some(tg) = crate::telegram::inbox() {
+            if let Err(e) = tg.send_text(&text) {
+                logging::error("orphan_say_failed", json!({ "err": e }));
+            }
         }
     }
 }
@@ -7474,7 +7513,9 @@ fn tu_dong_mo_coi(
             "orphan_auto_closed",
             json!({ "tty": t.tty, "session": hang.session_id, "idle_min": phut }),
         );
-        if !cau.is_empty() {
+        if !cau.is_empty()
+            && crate::quiet::duoc_gui_tu_dong(cfg, "orphan_auto_close", &cau, now_local_min())
+        {
             if let Some(tg) = crate::telegram::inbox() {
                 if let Err(e) = tg.send_text(&cau) {
                     logging::error("orphan_auto_close_say_failed", json!({ "err": e }));
@@ -8235,6 +8276,9 @@ fn say_closed_c(cfg: &Config, c: &Closing, text: &str) {
 }
 
 fn say_closed(cfg: &Config, text: &str) {
+    // ⛔ KHÔNG đi qua giờ yên: đây là kết quả của một việc ĐANG CHẠY (hòm thư
+    // `/runin`, dán kết quả vào phiên, bỏ cuộc). Chủ máy đang chờ nó, và nó
+    // không phải tiếng ồn của vòng canh — khác hẳn `session_change`.
     if let Some(tg) = crate::telegram::inbox() {
         if let Err(e) = tg.send_text(text) {
             logging::error("close_ack_failed", json!({ "err": e }));
