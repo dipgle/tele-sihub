@@ -75,9 +75,25 @@ fn claude_ghi_mot_lan_lan_hai_da_co() {
     );
     assert_eq!(v["oauthAccount"]["emailAddress"], "x@y");
     assert_eq!(tin_thu_muc(&cfg, Some(&a), goc.path()), Ok(TinCay::DaCo));
-    // Thư mục CON của gốc: claude thừa kế từ cha ⟹ cùng một khoá gốc, không thêm mục mới.
+    // Thư mục CON của gốc: từ 12/12 máy ghi cờ cho ĐÚNG thư mục sắp mở, không
+    // tựa vào "claude thừa kế từ cha" — bài cũ khẳng định điều ấy nhưng chỉ đo
+    // được phán quyết của CHÍNH hàm này, không đo hộp thoại (charter §A16⑦).
     let con = goc.path().join("du-an");
     std::fs::create_dir(&con).unwrap();
+    assert_eq!(tin_thu_muc(&cfg, Some(&a), &con), Ok(TinCay::VuaGhi));
+    let v: Value =
+        serde_json::from_str(&std::fs::read_to_string(so.path().join(".claude.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        v["projects"][that(&con)]["hasTrustDialogAccepted"],
+        true,
+        "thư mục CON phải có cờ riêng — nó là cwd của phiên mở theo dự án"
+    );
+    assert_eq!(
+        v["projects"][that(goc.path())]["hasTrustDialogAccepted"],
+        true,
+        "cờ của gốc vẫn phải còn"
+    );
     assert_eq!(tin_thu_muc(&cfg, Some(&a), &con), Ok(TinCay::DaCo));
 }
 

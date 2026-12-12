@@ -231,6 +231,17 @@ pub fn tin_thu_muc(
                 hien = moi;
                 doi_trust = true;
             }
+            // Thư mục sắp mở có thể là thư mục CON của gốc — từ 12/12 phiên có
+            // dự án mở ĐÚNG thư mục dự án (`sessions::open_root`). Ghi cờ cho
+            // đúng nó, đừng tựa vào "claude thừa kế từ cha": bài kiểm hiện có
+            // chỉ chứng minh hàm này trả `DaCo`, KHÔNG chứng minh hộp thoại
+            // không hiện — một phép đo mù đúng nghĩa (charter §A16⑦).
+            if dir != goc {
+                if let Some(moi) = claude_trust_json(&hien, &dir.to_string_lossy())? {
+                    hien = moi;
+                    doi_trust = true;
+                }
+            }
             // Hộp «đọc ngoài thư mục làm việc» của auto mode: sổ nào chưa đánh dấu
             // thì ghi — ca 18/11, xem [`claude_het_hoi_doc_ngoai_json`].
             if let Some(moi) = claude_het_hoi_doc_ngoai_json(&hien)? {

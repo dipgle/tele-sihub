@@ -4626,6 +4626,32 @@ pub fn task_for_new(project: &str, task: &str) -> String {
 /// Đề bài RỖNG phải ở nguyên rỗng: [`start_background`] không truyền tham số vị
 /// trí nào khi đề bài rỗng, và đó là cách "mở cửa sổ rồi gõ sau" hoạt động —
 /// nhét một câu nhắc vào đấy là biến nó thành phiên có đề bài.
+/// Thư mục làm việc khi MÁY mở một phiên mới — dự án thì đúng thư mục dự án.
+///
+/// Hà 12/12: *"mọi phiên mới mở đều phải nhắc tên dự án… tên nó chính là tên thư
+/// mục luôn rồi"*. Đây là đường rẻ nhất và đúng nhất: tên dự án LÀ tên thư mục,
+/// nên mở đúng thư mục thì ba thứ tự khớp mà không cần kênh phụ nào —
+/// ① `du_an_tu_cwd` của banner đọc ra tên, ② opencode khai `project.worktree` =
+/// thư mục dự án nên nhãn phiên là `[dwork]` chứ không `[projects]`, ③ luật
+/// riêng của dự án (`CLAUDE.md`) tự nạp ngay lượt đầu thay vì đợi phiên CHẠM
+/// một tệp (đo 15/09: nhật ký `975277d1` chỉ thấy luật ở dòng 27).
+///
+/// Không có dự án (hoặc thư mục đã biến mất) ⟹ gốc workspace, y như cũ: một
+/// phiên không thuộc dự án nào là trạng thái có thật, không phải lỗi.
+pub fn open_root(workspace_root: &Path, dir: &Path, project: &str) -> PathBuf {
+    if project.trim().is_empty() || !dir.is_dir() {
+        workspace_root.to_path_buf()
+    } else {
+        dir.to_path_buf()
+    }
+}
+
+/// Câu nhắc đọc luật của dự án cho phiên máy mở.
+///
+/// Từ 12/12 phiên có dự án mở ĐÚNG thư mục dự án ([`open_root`]), nên luật tự
+/// nạp; câu này chỉ còn là lưới an toàn cho đường mở ở gốc (không có dự án) và
+/// cho CLI không tự nạp. Vì thế nó KHÔNG được nói "phiên này mở ở gốc" nữa —
+/// một câu giải thích sai chỗ đứng còn tệ hơn không có câu nào.
 pub fn nhac_luat_du_an(task_with_project: &str, dir: &Path) -> String {
     if task_with_project.trim().is_empty() {
         return String::new();
@@ -4635,8 +4661,7 @@ pub fn nhac_luat_du_an(task_with_project: &str, dir: &Path) -> String {
         return task_with_project.to_string();
     }
     format!(
-        "{task_with_project}\n\nTRƯỚC KHI LÀM: đọc {} — phiên này mở ở gốc \
-         `~/projects` nên luật riêng của dự án chưa nằm trong ngữ cảnh.",
+        "{task_with_project}\n\nTRƯỚC KHI LÀM: đọc {} — luật riêng của dự án.",
         luat.display()
     )
 }
@@ -11155,11 +11180,17 @@ pub fn start_background(
     // có `cwd = ~/projects`, còn cả ba tài khoản đều đã duyệt đúng
     // thư mục ấy (`hasTrustDialogAccepted: true`).
     //
-    // Mở trong thư mục con là mở vào một chỗ CHƯA tài khoản nào duyệt, nên
-    // phiên dựng lên rồi kẹt ngay ở hộp thoại MCP và chết — đúng lỗi Hà gặp khi
-    // chọn acc2. Việc thuộc dự án nào thì nói trong ĐỀ BÀI, chứ không cần đổi
-    // thư mục làm việc: `claude` đọc `CLAUDE.md` của cả cây từ gốc.
-    let root = cfg.workspace_root.clone();
+    // Mở trong thư mục con từng làm phiên kẹt ở hộp tin-thư-mục (10/08) — nhưng
+    // hộp ấy do SỔ TÀI KHOẢN thiếu cờ, và `tin_truoc_khi_mo` nay ghi cờ cho
+    // ĐÚNG thư mục sắp mở (kể cả thư mục con của gốc). Cái giá của việc mở ở
+    // gốc đo được 12/12: phiên không mang được tên dự án ở bất kỳ đâu — cwd là
+    // gốc ⟹ banner không suy được tên, opencode khai `project.worktree` = gốc
+    // ⟹ nhãn `[projects]`, và luật riêng của dự án không tự nạp (15/09).
+    //
+    // Hà 12/12: *"mọi phiên mới mở đều phải nhắc tên dự án… tên nó chính là tên
+    // thư mục"* ⟹ có dự án thì mở ĐÚNG thư mục dự án. Không có dự án thì vẫn
+    // mở ở gốc: một phiên không thuộc dự án nào là trạng thái có thật.
+    let root = open_root(&cfg.workspace_root, dir, project);
     // Mở ở gốc ⟹ luật riêng của dự án chưa nằm trong ngữ cảnh. Bù bằng một câu
     // nhắc đọc, không bằng cách đổi `cwd` — xem [`nhac_luat_du_an`].
     let task_with_project = nhac_luat_du_an(&task_for_new(project, task), dir);
