@@ -2367,6 +2367,10 @@ fn auto_handover(db: &Db, cfg: &Config, live: &crate::sessions::SessionsSnapshot
     // cần bàn giao nữa không". Nay: đã bàn giao mà ngữ cảnh vẫn leo thêm một
     // mốc thì hỏi lại từ đầu.
     let (done, done_at) = doc_so_ban_giao(db);
+    // Sổ lượt HỎNG — phanh THỜI GIAN cho nhánh `Err` (nhánh ấy không có `pct`
+    // để làm cột mốc, nên `AUTO_DONE_KEY` không bắt được nó). Xem [`AUTO_FAIL_KEY`].
+    let that_bai = doc_so::<BTreeMap<String, MocThatBai>>(db, AUTO_FAIL_KEY);
+    let now_ms = chrono::Utc::now().timestamp_millis();
 
     for s in &live.sessions {
         if s.host == "dead" || s.context_tokens == 0 {
@@ -2387,6 +2391,21 @@ fn auto_handover(db: &Db, cfg: &Config, live: &crate::sessions::SessionsSnapshot
         // phải 1M; đoán 1M làm huba bàn giao muộn trong khi CLI đã nén xong).
         let window: u64 = crate::sessions::session_context_window(s);
         let pct = ((s.context_tokens * 100) / window).min(100) as u8;
+        // 🔴 PHANH THỜI GIAN SAU MỘT LƯỢT HỎNG — xem [`AUTO_FAIL_KEY`].
+        // Đứng ngay sau phép chia `pct` (rẻ) và TRƯỚC mọi thứ tốn kém: đọc màn
+        // (một lượt `osascript`), `self_opened_successor` (nhật ký + `ps`), và
+        // nhất là `sessions::handover` (một `fork_call` tính hạn mức).
+        if let Some(con_lai) = auto_fail_con_giu(&that_bai, &s.session_id, now_ms) {
+            logging::info(
+                "auto_handover_backoff",
+                json!({ "session": s.session_id, "pct": pct,
+                        "lan": that_bai.get(&s.session_id).map(|m| m.n).unwrap_or(0),
+                        "con_lai_giay": con_lai,
+                        "why": "lượt trước hỏng — chờ hết backoff thay vì thử lại mỗi vòng" }),
+            );
+            // KHÔNG `watching += 1`: canh dày lên chính là thứ backoff đang tránh.
+            continue;
+        }
         let screen: Option<crate::keys::Look> = if pct >= cfg.auto_handover.at_percent {
             match live.tabs.as_deref() {
                 // `None` = phiên không có tab Terminal nào = `NoWindow`.
@@ -2500,6 +2519,10 @@ fn auto_handover(db: &Db, cfg: &Config, live: &crate::sessions::SessionsSnapshot
         );
         match crate::sessions::handover(cfg, s) {
             Ok(h) => {
+                // Đi được tới BẢN BÀN GIAO ⟹ dấu hỏng cũ hết hiệu lực. Xoá để
+                // một lượt hỏng sau này lại bắt đầu từ bậc thấp nhất.
+                xoa_so_that_bai(db, &that_bai, &s.session_id);
+
                 // 🔴 HAI CUỐN SỔ KHÔNG CÒN GHI Ở ĐÂY NỮA — xem [`ghi_so_ban_giao`],
                 // gọi bên dưới, SAU KHI đã biết cửa sổ mới có chào đời hay không.
                 //
@@ -2739,10 +2762,20 @@ fn auto_handover(db: &Db, cfg: &Config, live: &crate::sessions::SessionsSnapshot
                     }
                 }
             }
-            Err(e) => logging::error(
-                "auto_handover_failed",
-                json!({ "session": s.session_id, "err": e.to_string() }),
-            ),
+            Err(e) => {
+                // 🔴 NHÁNH HỎNG PHẢI TỰ PHANH. Đo 06/12: 128 lượt trong 24 phút,
+                // mỗi lượt một `fork_call` tính hạn mức, vì trước bản vá này
+                // nhánh `Err` chỉ ghi log rồi thôi — không sổ, không chờ.
+                let lan = that_bai.get(&s.session_id).map(|m| m.n + 1).unwrap_or(1);
+                let cho = auto_fail_backoff_sec(lan);
+                ghi_so_that_bai(db, &that_bai, &s.session_id, lan, now_ms);
+                logging::error(
+                    "auto_handover_failed",
+                    json!({ "session": s.session_id, "err": e.to_string(),
+                            "lan": lan, "cho_lai_giay": cho,
+                            "effect": "giữ phiên này tới khi hết backoff — không thử lại mỗi vòng" }),
+                );
+            }
         }
         // MỘT phiên mỗi vòng: đóng sổ tốn hạn mức, và làm hàng loạt trong một
         // nhịp là thứ không ai kịp can.
@@ -4040,6 +4073,120 @@ impl MocBanGiao {
         } else {
             AUTO_RETRY_STEP_HUT
         }
+    }
+}
+
+/// Sổ lượt bàn giao HỎNG: `sid` → số lượt hỏng LIÊN TIẾP + mốc cuối.
+///
+/// 🔴 VÌ SAO CẦN SỔ NÀY, đo 06/12 trên `logs/hubd.err`: phiên `ses_dba156de`
+/// (opencode, acc8 kịch trần tháng) làm `sessions::handover` trả `Err` — **128
+/// dòng `auto_handover_failed` trong 24 phút**, một lượt mỗi vòng (~11 s), cho
+/// tới khi phiên bị đóng. Mỗi lượt là một `fork_call` tính vào hạn mức, và
+/// không có gì bảo đảm lượt sau khá hơn lượt trước.
+///
+/// Vì sao cửa sổ cũ không bắt được ca này: sổ `AUTO_DONE_KEY` chỉ ghi ở nhánh
+/// `Ok` (đúng — xem [`ghi_so_ban_giao`]), nên nhánh `Err` **không có phanh nào
+/// cả**. Khác với `Stalled`/`Failed` (đi qua `ghi_so_ban_giao` với
+/// `mo_duoc=false`, nên chỉ hỏi lại khi ngữ cảnh leo thêm 2 điểm), nhánh `Err`
+/// không có `pct` nào để làm cột mốc — nên phanh phải là THỜI GIAN.
+pub const AUTO_FAIL_KEY: &str = "auto_handover:fail";
+
+/// Một hàng trong [`AUTO_FAIL_KEY`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MocThatBai {
+    /// Số lượt hỏng LIÊN TIẾP (đặt lại 0 khi có lượt chạy được).
+    pub n: u32,
+    /// Mốc hỏng cuối, ms Unix.
+    pub at_ms: i64,
+}
+
+/// Chờ bao lâu trước khi thử lại sau `n` lượt hỏng liên tiếp.
+///
+/// 5 phút rồi ×2, trần 1 giờ. Cả hai đầu đều suy từ số đo, không chọn cho đẹp:
+/// · vòng nền ~120 s (`poll_interval_sec`), nên 5 phút = ~2,5 vòng: chậm hơn
+///   hẳn vòng lặp 11 giây đã đo được, mà vẫn kịp cứu một phiên hỏng tạm thời
+///   (mạng, khoá) trong cùng buổi;
+/// · trần 1 giờ: ca 06/12 kéo dài 24 phút không tự khỏi, nên thử lại dày hơn
+///   chỉ đốt hạn mức. Với đường cong này, 24 phút có **4 lượt** thay vì 128.
+pub fn auto_fail_backoff_sec(n: u32) -> u64 {
+    const BASE: u64 = 300;
+    const CAP: u64 = 3600;
+    if n == 0 {
+        return 0;
+    }
+    // `min(20)` để phép dịch bit không tràn; CAP chặn trước khi tới đó trong
+    // thực tế (n=4 đã 2400 s).
+    BASE.saturating_mul(1u64 << (n.min(20) - 1)).min(CAP)
+}
+
+/// Còn phải GIỮ phiên này bao nhiêu giây nữa (None = được thử lại ngay).
+///
+/// THUẦN: chỉ đọc sổ + đồng hồ, không chạm DB — để bài kiểm đo được đường
+/// cong mà không phải dựng một vòng chạy thật.
+pub fn auto_fail_con_giu(so: &BTreeMap<String, MocThatBai>, sid: &str, now_ms: i64) -> Option<u64> {
+    let m = so.get(sid)?;
+    let het = m
+        .at_ms
+        .saturating_add((auto_fail_backoff_sec(m.n) as i64).saturating_mul(1000));
+    (now_ms < het).then(|| ((het - now_ms) as u64).div_ceil(1000))
+}
+
+/// Ghi một lượt hỏng vào [`AUTO_FAIL_KEY`] — đọc-cả-sổ rồi ghi lại, vì
+/// `cursors` không có API sửa một khoá con.
+fn ghi_so_that_bai(db: &Db, cu: &BTreeMap<String, MocThatBai>, sid: &str, n: u32, at_ms: i64) {
+    let mut so = cu.clone();
+    so.insert(sid.to_string(), MocThatBai { n, at_ms });
+    // Cắt: quá 24 giờ coi như hết liên tiếp; quá 50 hàng thì bỏ hàng cũ nhất.
+    let het = at_ms.saturating_sub(24 * 3600 * 1000);
+    so.retain(|_, m| m.at_ms >= het);
+    while so.len() > 50 {
+        let Some(cu_nhat) = so
+            .iter()
+            .min_by_key(|(_, m)| m.at_ms)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        so.remove(&cu_nhat);
+    }
+    match serde_json::to_string(&so) {
+        Ok(v) => {
+            if let Err(e) = db.set_cursor(AUTO_FAIL_KEY, &v) {
+                logging::error(
+                    "auto_handover_fail_book_write_failed",
+                    json!({ "session": sid, "err": e.to_string(),
+                            "effect": "lượt hỏng không vào sổ ⟹ vòng sau thử lại NGAY" }),
+                );
+            }
+        }
+        Err(e) => logging::error(
+            "auto_handover_fail_book_encode_failed",
+            json!({ "session": sid, "err": e.to_string() }),
+        ),
+    }
+}
+
+/// Xoá dấu hỏng của một phiên — gọi khi lượt bàn giao đi được tới bản bàn giao.
+fn xoa_so_that_bai(db: &Db, cu: &BTreeMap<String, MocThatBai>, sid: &str) {
+    if !cu.contains_key(sid) {
+        return;
+    }
+    let mut so = cu.clone();
+    so.remove(sid);
+    match serde_json::to_string(&so) {
+        Ok(v) => {
+            if let Err(e) = db.set_cursor(AUTO_FAIL_KEY, &v) {
+                logging::error(
+                    "auto_handover_fail_book_write_failed",
+                    json!({ "session": sid, "err": e.to_string(),
+                            "effect": "dấu hỏng không xoá được ⟹ lượt sau có thể bị giữ oan" }),
+                );
+            }
+        }
+        Err(e) => logging::error(
+            "auto_handover_fail_book_encode_failed",
+            json!({ "session": sid, "err": e.to_string() }),
+        ),
     }
 }
 
