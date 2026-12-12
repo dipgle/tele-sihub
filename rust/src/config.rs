@@ -821,7 +821,12 @@ where
 /// 30 phút: đủ để chủ máy kịp thấy dòng báo và giữ cửa sổ lại (gõ vào là đồng hồ đặt lại), đủ ngắn để
 /// không còn cảnh «sau vài ngày phải đóng bằng tay» (Quang 03/12).
 pub fn default_orphan_auto_close_min() -> u64 {
-    30
+    // 🔴 Hà 12/12: *"Sao vẫn còn rất nhiều cửa sổ terminal không đóng khi đã
+    // đóng phiên"*. Bản cũ 30 phút + dò mỗi 5 phút ⟹ cửa sổ nằm lại tới ~35
+    // phút. Với tab KHÔNG còn CLI thì 2 phút là đủ (gõ gì vào tab là đồng hồ
+    // đếm lại — `bam_man`), và cửa sổ `/terminal` chưa từng chạy CLI không bị
+    // đụng (`tung_co_phien`). Muốn giữ lâu hơn: `/set orphan_auto_close_min`.
+    2
 }
 
 fn default_true() -> bool {
