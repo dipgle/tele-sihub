@@ -857,6 +857,22 @@ pub fn bang_cua_so_tu_api_model(body: &Value) -> BTreeMap<String, u64> {
     out
 }
 
+/// "Đang làm gì" của một phiên opencode — TIÊU ĐỀ do chính phiên đặt
+/// (`session_v2.title`, sinh sau câu đầu tiên).
+///
+/// 🔴 Hà 10/12 (nhờ qua [tfl5/mobile]): 8 phiên tfl5 bị ghim `[tfl5]·<mã>` vì
+/// hàng opencode KHÔNG có `doing` (Claude lấy từ `ai-title`, tab Terminal chỉ
+/// trả `doing` cho phiên Claude), nên `label_sessions` rơi về mã phiên khi hai
+/// phiên trùng dự án. Tiêu đề của opencode chính là lời tự khai tương đương.
+/// Rỗng/`(không tên)` ⟹ rỗng: không đoán.
+pub fn doing_tu_tieu_de(title: &str) -> String {
+    let t = title.trim();
+    if t.is_empty() || t == "(không tên)" {
+        return String::new();
+    }
+    t.to_string()
+}
+
 /// Chỉ gửi mật khẩu dịch vụ tới MÁY NÀY: `http://127.0.0.1:<cổng>` / `http://localhost:<cổng>`. THUẦN.
 pub fn url_cuc_bo(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("http://") else {
@@ -2416,6 +2432,16 @@ mod tests {
         // Tệp hỏng ⟹ lỗi.
         std::fs::write(&p, "{").unwrap();
         assert!(bang_cua_so_tu_catalog(&p).is_err());
+    }
+
+    /// Tiêu đề phiên opencode là "đang làm gì" của nó — nhưng rỗng/`(không tên)`
+    /// thì KHÔNG đoán (nhãn sẽ rơi về dự án, không bịa việc).
+    #[test]
+    fn doing_tu_tieu_de_bo_rong_va_ten_giu_cho() {
+        assert_eq!(doing_tu_tieu_de(""), "");
+        assert_eq!(doing_tu_tieu_de("   "), "");
+        assert_eq!(doing_tu_tieu_de("(không tên)"), "");
+        assert_eq!(doing_tu_tieu_de("  LÀN-P4 test web "), "LÀN-P4 test web");
     }
 
     /// Một tty chỉ thuộc MỘT tài khoản (acc8/acc9 là bản sao của nhau).

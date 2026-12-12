@@ -309,3 +309,64 @@ fn the_owner_can_rename_and_unpin() {
     apply_pins(&mut r, &mut b, ROOT, T0 + 120);
     assert_eq!(r[0].label, "[huba]·mới", "bỏ ghim xong phải học lại từ đầu");
 }
+
+// ── 10/12: ghim `[dự án]·<mã>` phải nâng được MỘT LẦN khi phiên nói ra việc ──
+
+/// Hà 10/12 (nhờ qua `[tfl5/mobile]`): 8 phiên tfl5 bị ghim `[tfl5]·d96a961a`
+/// vì huba chốt nhãn NGAY lần đầu thấy, lúc phiên chưa nói được việc.
+#[test]
+fn a_pin_that_is_only_a_short_id_is_upgraded_once_when_work_is_known() {
+    let id = "d96a961a-1234";
+    let mut b = PinBook::default();
+    let ra = qua_ghim(&mut b, id, &["[tfl5]·d96a961a"]);
+    assert_eq!(
+        ra[0], "[tfl5]·d96a961a",
+        "lần đầu: chưa biết việc thì giữ mã"
+    );
+
+    // doing có nghĩa ⟹ nâng đúng một lần…
+    let ra = qua_ghim(&mut b, id, &["[tfl5]·LÀN-P4 test web"]);
+    assert_eq!(ra[0], "[tfl5]·LÀN-P4 test web");
+    // …rồi ĐÓNG BĂNG như luật 1: việc đổi tiếp cũng không đổi nhãn.
+    let ra = qua_ghim(&mut b, id, &["[tfl5]·việc khác hẳn"]);
+    assert_eq!(ra[0], "[tfl5]·LÀN-P4 test web", "{ra:?}");
+}
+
+/// Đối chứng ngược: ghim do CHỦ MÁY tự đặt (đuôi không phải mã) không bị nâng;
+/// và một đuôi mã của phiên KHÁC cũng không khớp.
+#[test]
+fn a_manual_pin_or_another_sessions_id_is_not_upgraded() {
+    let id = "d96a961a-1234";
+    let mut b = PinBook::default();
+    b.set(id, "[tfl5/mobile]·LÀN-P4 test web", T0);
+    let ra = qua_ghim(&mut b, id, &["[tfl5]·việc mới"]);
+    assert_eq!(ra[0], "[tfl5/mobile]·LÀN-P4 test web");
+
+    let mut b = PinBook::default();
+    b.set(id, "[tfl5]·ffffffff", T0); // mã của phiên khác
+    let ra = qua_ghim(&mut b, id, &["[tfl5]·việc mới"]);
+    assert_eq!(ra[0], "[tfl5]·ffffffff");
+}
+
+/// 🔴 Vòng lặp đuôi đã có thật trong sổ: `[huba]·e346a315·e346a315·…` (24 khúc).
+/// Hai hàng CÙNG một id (phiên ma của hai tài khoản bản sao) không được nối thêm.
+#[test]
+fn duplicated_rows_of_one_id_do_not_grow_the_tail_each_cycle() {
+    let mut b = PinBook::default();
+    let mut truoc = String::new();
+    for vong in 0..4 {
+        let mut rows = vec![
+            hang("e346a315-aaaa", "[huba]·e346a315", 1),
+            hang("e346a315-aaaa", "[huba]·e346a315", 2),
+        ];
+        apply_pins(&mut rows, &mut b, ROOT, T0 + vong * 60);
+        assert_eq!(
+            rows[1].label, "[huba]·e346a315",
+            "vòng {vong}: đuôi đã là mã của chính nó thì không nối thêm"
+        );
+        if vong > 0 {
+            assert_eq!(rows[0].label, truoc, "vòng {vong}: nhãn hàng đầu không đổi");
+        }
+        truoc = rows[0].label.clone();
+    }
+}

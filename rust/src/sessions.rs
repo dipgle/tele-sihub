@@ -961,7 +961,12 @@ pub fn label_sessions(rows: &mut [LiveSession], root: &Path) {
             // nói dối y hệt cách `[dwork]` trần đã nói dối — và lần này còn khó
             // ngờ hơn, vì nó nghe như một câu trả lời. Nhãn KHÔNG trùng thì
             // không có ai để nói dối, nên vế này tự đúng.
-            !doing[i].is_empty() && !same_base.iter().any(|j| doing[*j] == doing[i]);
+            !doing[i].is_empty()
+                // …và KHÔNG được TRÙNG CHÍNH TÊN GỐC: phiên mở ở gốc (folder
+                // rỗng) lấy tên phiên làm `base`, nên `Title·Title` là một câu
+                // lặp chứ không phải "đang làm gì".
+                && doing[i] != base[i]
+                && !same_base.iter().any(|j| doing[*j] == doing[i]);
         row.label = if doing_tells_apart {
             format!("{}·{}", base[i], doing[i])
         } else if !same_base.is_empty() {
@@ -6828,6 +6833,9 @@ fn opencode_live_session(
     // về TIÊU ĐỀ phiên (`label_sessions`), thay vì `[projects]·<id8>`.
     // Tên đọc từ ĐẦU phiên (xem `opencode::fill_heads_v2`); `tail` chỉ để xem
     // trước/làn/câu hỏi. Hà 23/11 22:2x: *"tên lấy ở vài lượt đầu"*.
+    // Đang làm gì: tiêu đề do chính phiên đặt — nguồn tương đương `ai-title`
+    // của Claude (hàng opencode không có nhật ký JSONL để đọc `ai-title`).
+    let doing = crate::opencode::doing_tu_tieu_de(&s.title);
     let nguon_ten = if s.head.is_empty() {
         s.tail.as_str()
     } else {
@@ -6876,6 +6884,7 @@ fn opencode_live_session(
         last_activity,
         working: s.busy.unwrap_or(working),
         status: s.busy.map(|b| if b { "busy" } else { "idle" }.to_string()),
+        doing,
         state: None,
         context_tokens: s.context_tokens,
         context_window: s.model.as_deref().and_then(|m| {

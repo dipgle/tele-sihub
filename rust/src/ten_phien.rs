@@ -12,7 +12,9 @@
 //! LUẬT (một lớp mỏng đặt SAU `label_sessions`, không đụng logic suy dự án):
 //! 1. Lần đầu thấy một phiên ⟹ nhãn tính được LÚC ĐÓ được GHIM (đĩa: `data/ten-phien.json`, dùng chung hubd · CLI · `huba ui`).
 //! 2. Có ghim ⟹ hiện ghim, bỏ qua nhãn tính lại. Hai ngoại lệ DUY NHẤT: (a) ghim là TRUNG TÍNH («chưa giao dự án»: không ngoặc, hoặc
-//!    ngoặc là tên gốc workspace) mà nhãn mới có dự án THẬT ⟹ nâng lên đúng MỘT lần rồi ghim luôn; (b) chủ máy tự đặt/bỏ (`huba ten-phien`).
+//!    ngoặc là tên gốc workspace) mà nhãn mới có dự án THẬT ⟹ nâng lên đúng MỘT lần rồi ghim luôn; (b) chủ máy tự đặt/bỏ (`huba ten-phien`);
+//!    (c) GHIM MANG ĐUÔI MÃ PHIÊN (`[tfl5]·d96a961a` — đặt lúc chưa biết phiên làm gì) mà nhãn mới có ĐUÔI VIỆC thật
+//!    ⟹ nâng đúng MỘT lần rồi ghim (Hà 10/12).
 //! 3. Hai phiên sống trùng nhãn ⟹ phiên ĐẾN SAU mang đuôi `·<mã>` (và ghim luôn); phiên đến trước KHÔNG bị đổi.
 //! 4. Cửa sổ trống (`host == "shell"`) không ghim (tty bị tái dùng). Ghim không thấy > 14 ngày thì bỏ. Tệp hỏng ⟹ học lại và NÓI RA.
 //!
@@ -137,6 +139,28 @@ fn them_lan_cung_du_an(ghim: &str, moi: &str) -> bool {
             .is_some_and(|lan| !lan.trim().is_empty())
 }
 
+/// `true` khi ghim là `<dự án>·<MÃ PHIÊN>` — đuôi là mã chứ không phải việc.
+///
+/// Hình dạng này do huba TỰ đặt lúc chưa biết phiên làm gì (luật 3: hai phiên
+/// trùng nhãn ⟹ phiên đến sau mang `·<mã>`). Nó là dấu vết của một quyết định
+/// đưa ra khi thiếu dữ liệu, nên phải nâng được — xem nhánh nâng trong
+/// [`apply_pins`].
+fn duoi_la_ma(ghim: &str, id: &str) -> bool {
+    let Some((_, duoi)) = ghim.trim().rsplit_once('·') else {
+        return false;
+    };
+    !id.is_empty() && duoi.trim() == crate::sessions::short_id(id)
+}
+
+/// `true` khi nhãn có ĐUÔI VIỆC thật (khác rỗng và không phải mã của chính nó).
+fn duoi_la_viec(label: &str, id: &str) -> bool {
+    let Some((_, duoi)) = label.trim().rsplit_once('·') else {
+        return false;
+    };
+    let d = duoi.trim();
+    !d.is_empty() && d != crate::sessions::short_id(id)
+}
+
 /// Áp ghim lên các hàng. Trả `true` khi sổ có đổi (chỗ gọi mới ghi đĩa).
 pub fn apply_pins(rows: &mut [LiveSession], book: &mut PinBook, root_name: &str, now: i64) -> bool {
     let mut changed = false;
@@ -159,6 +183,18 @@ pub fn apply_pins(rows: &mut [LiveSession], book: &mut PinBook, root_name: &str,
             Some(p) => {
                 if is_neutral(&p.label, root_name) && !is_neutral(&r.label, root_name) {
                     // được giao dự án THẬT lần đầu: nâng đúng một lần rồi ghim luôn
+                    p.label = r.label.clone();
+                    p.seen = now;
+                    changed = true;
+                } else if duoi_la_ma(&p.label, &r.session_id)
+                    && duoi_la_viec(&r.label, &r.session_id)
+                {
+                    // 🔴 Hà 10/12 (nhờ qua [tfl5/mobile]): 8 phiên tfl5 bị ghim
+                    // `[tfl5]·<mã>` vì huba chốt nhãn NGAY lần đầu thấy, lúc phiên
+                    // chưa nói được việc. Đuôi là MÃ = quyết định đưa ra khi thiếu
+                    // dữ liệu ⟹ khi doing có nghĩa, nâng ĐÚNG MỘT LẦN rồi ghim
+                    // (đuôi sau đó lại đóng băng như luật 1). Ghim do chủ máy tự
+                    // đặt không mang đuôi mã nên không bị nhánh này đụng.
                     p.label = r.label.clone();
                     p.seen = now;
                     changed = true;
@@ -194,7 +230,16 @@ pub fn apply_pins(rows: &mut [LiveSession], book: &mut PinBook, root_name: &str,
                 .cmp(&(rows[*b].started_at_ms, &rows[*b].session_id))
         });
         for i in ids.into_iter().skip(1) {
-            let moi = format!("{nhan}·{}", crate::sessions::short_id(&rows[i].session_id));
+            // 🔴 ĐUÔI ĐÃ LÀ MÃ CỦA CHÍNH NÓ ⟹ KHÔNG NỐI THÊM. Bản cũ nối vô
+            // điều kiện, nên hai hàng CÙNG một id (phiên ma của hai tài khoản
+            // bản sao) sinh vòng lặp: mỗi vòng dài thêm một khúc — sổ ghim thật
+            // đã có `[huba]·e346a315·e346a315·…` 24 khúc (đo 10/12).
+            let duoi = format!("·{}", crate::sessions::short_id(&rows[i].session_id));
+            let moi = if nhan.ends_with(&duoi) {
+                nhan.clone()
+            } else {
+                format!("{nhan}{duoi}")
+            };
             rows[i].label = moi.clone();
             if let Some(p) = book.pins.get_mut(&rows[i].session_id) {
                 p.label = moi;

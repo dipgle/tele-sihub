@@ -131,7 +131,11 @@ fn sqlite_prefix_reaches_module_and_display_label() {
         row.lane, "ui",
         "source prefix must not disappear at the row boundary"
     );
-    assert_eq!(row.label, "[huba/ui]");
+    // 🔴 10/12 (Hà, nhờ qua [tfl5/mobile]): hàng opencode nay có `doing` = TIÊU
+    // ĐỀ của chính phiên (nguồn tương đương `ai-title` của Claude), nên nhãn mang
+    // thêm đuôi việc — fixture đặt tiêu đề «UI handoff». Nhãn GỐC vẫn là cái phải
+    // đúng: `[huba/ui]`; đuôi chỉ là thứ thêm vào sau nó.
+    assert_eq!(row.label, "[huba/ui]·UI handoff");
     assert_eq!(row.kind, "opencode");
     assert_eq!(row.tty, "pts/fixture");
 }
@@ -144,8 +148,12 @@ fn different_modules_remain_distinct_for_the_same_project() {
     core.message(1, "assistant", "[huba/core] Bộ đọc phiên.");
     let mut rows = vec![ui.live(ui.source()), core.live(core.source())];
     label_sessions(&mut rows, &ui.cfg.workspace_root);
-    assert_eq!(rows[0].label, "[huba/ui]");
-    assert_eq!(rows[1].label, "[huba/core]");
+    // 🔴 10/12 (Hà, nhờ qua [tfl5/mobile]): hàng opencode nay có `doing` = TIÊU
+    // ĐỀ của chính phiên (nguồn tương đương `ai-title` của Claude), nên nhãn mang
+    // thêm đuôi việc — fixture đặt tiêu đề «UI handoff». Nhãn GỐC vẫn là cái phải
+    // đúng: `[huba/ui]`; đuôi chỉ là thứ thêm vào sau nó.
+    assert_eq!(rows[0].label, "[huba/ui]·UI handoff");
+    assert_eq!(rows[1].label, "[huba/core]·UI handoff");
     assert_ne!(rows[0].label, rows[1].label);
 }
 
@@ -175,7 +183,11 @@ fn module_survives_a_tail_without_a_declaration() {
     ));
     assert_eq!(row.folder, "huba");
     assert_eq!(row.lane, "ui");
-    assert_eq!(row.label, "[huba/ui]");
+    // 🔴 10/12 (Hà, nhờ qua [tfl5/mobile]): hàng opencode nay có `doing` = TIÊU
+    // ĐỀ của chính phiên (nguồn tương đương `ai-title` của Claude), nên nhãn mang
+    // thêm đuôi việc — fixture đặt tiêu đề «UI handoff». Nhãn GỐC vẫn là cái phải
+    // đúng: `[huba/ui]`; đuôi chỉ là thứ thêm vào sau nó.
+    assert_eq!(row.label, "[huba/ui]·UI handoff");
 }
 
 #[test]
@@ -277,7 +289,11 @@ fn a_cold_row_recovers_a_mid_history_module_after_the_40_row_preview() {
     let row = f.label(f.live(source));
     assert_eq!(row.folder, "huba");
     assert_eq!(row.lane, "ui");
-    assert_eq!(row.label, "[huba/ui]");
+    // 🔴 10/12 (Hà, nhờ qua [tfl5/mobile]): hàng opencode nay có `doing` = TIÊU
+    // ĐỀ của chính phiên (nguồn tương đương `ai-title` của Claude), nên nhãn mang
+    // thêm đuôi việc — fixture đặt tiêu đề «UI handoff». Nhãn GỐC vẫn là cái phải
+    // đúng: `[huba/ui]`; đuôi chỉ là thứ thêm vào sau nó.
+    assert_eq!(row.label, "[huba/ui]·UI handoff");
 }
 
 fn append_tool_batch(f: &Fixture) {
