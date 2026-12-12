@@ -7120,7 +7120,9 @@ pub const ORPHAN_AUTO_KEY: &str = "orphan:auto";
 /// không ai đang chờ một cửa sổ rác, và mỗi lượt là một `osascript` đọc màn của
 /// MỌI tab (đo 2026-08-16: 1,3 giây cho 11 tab) chen vào hàng đợi Apple Event
 /// chung với những việc CÓ người chờ.
-const ORPHAN_CHECK_SEC: i64 = 300;
+// Dò mỗi phút (bản cũ 5 phút): cùng lý do với `default_orphan_auto_close_min` —
+// Hà 12/12, cửa sổ không còn CLI thì đóng sớm, đừng bắt chờ lượt dò.
+const ORPHAN_CHECK_SEC: i64 = 60;
 
 /// Dấu `claude` in ra khi nó THOÁT — bằng chứng dương rằng tab này từng có phiên.
 ///
