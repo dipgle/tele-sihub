@@ -291,14 +291,6 @@ fn real_main() -> Result<()> {
     if !loaded.is_empty() {
         logging::info("hub_env_loaded", json!({ "keys": loaded }));
     }
-    // Khung GIỜ YÊN đang có hiệu lực — một dòng ở mỗi lần khởi động, để việc
-    // "đã bật 22:00–07:00" kiểm được từ nhật ký thay vì tin vào lời khai.
-    logging::info(
-        "quiet_hours_config",
-        json!({ "tu": cfg.quiet_hours.tu, "den": cfg.quiet_hours.den,
-                "bat": !cfg.quiet_hours.tu.trim().is_empty()
-                       && !cfg.quiet_hours.den.trim().is_empty() }),
-    );
 
     // The lock file keeps the OLD name on purpose. It is not a label anyone
     // reads — it is the rendezvous token between a daemon that is running and
