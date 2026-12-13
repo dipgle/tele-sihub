@@ -2964,6 +2964,82 @@ pub fn scope_label(workspace_root: &str, dir: &str) -> String {
     label
 }
 
+/// Dự án phiên THẬT SỰ làm việc — suy từ ĐƯỜNG DẪN trong nhật ký, ngưỡng MẠNH.
+///
+/// 🔴 ĐẢO CHIỀU LẦN HAI, Hà 13/12: *"áp tên cho đúng dự án đi"* · *"model cũng
+/// quét đúng thư mục"*. Lần đảo 20/11 (`folder_for_session`) đúng khi bằng chứng
+/// chỉ là VÀI lần chạm: phiên mở ở gốc đọc 2 tệp của `zkey` không phải phiên
+/// `zkey` (16/11). Nhưng cùng luật ấy khiến phiên LÀM CẢ NGÀY trong `sbtc`
+/// (38 lần chạm `sbtc/…`, 3 lần `CLAUDE.md`) mang nhãn `[projects]` — sai theo
+/// chiều ngược, và đó là ca chủ máy nhìn thấy trên danh sách 13/12.
+///
+/// Ngưỡng cố ý cao, mỗi vế đều có ca thật:
+/// · `>= 6` lần chạm (ca 16/11 chỉ 2 ⇒ vẫn `None`);
+/// · `>= 75%` tổng số lần chạm (phiên quét nhiều dự án không bị đặt tên bừa);
+/// · mục dẫn đầu phải HƠN mục nhì (hoà ⇒ `None`, không chọn bừa);
+/// · `<gốc>/<x>` phải là THƯ MỤC thật VÀ `looks_like_project` — tệp ở gốc như
+///   `CLAUDE.md` không bao giờ thành tên dự án.
+///
+/// THUẦN (chỉ chạm đĩa để `is_dir`): hai chiều đều đo được bằng bài kiểm.
+pub fn du_an_tu_duong_dan(text: &str, workspace_root: &str) -> Option<String> {
+    let root = workspace_root.trim().trim_end_matches('/');
+    if root.is_empty() {
+        return None;
+    }
+    let prefix = format!("{root}/");
+    let goc = std::path::Path::new(root);
+    let mut dem: BTreeMap<String, u32> = BTreeMap::new();
+    let mut tu = 0usize;
+    while let Some(pos) = text[tu..].find(&prefix) {
+        let start = tu + pos + prefix.len();
+        let rest = &text[start..];
+        let comp: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+            .collect();
+        // Tên phải kết thúc ngay sau một mục con: `/`, khoảng trắng, nháy, dấu
+        // câu, hết chuỗi. `root/CLAUDE.md` có tên `CLAUDE` rồi tới `.` ⇒ loại.
+        let sau = rest[comp.len()..].chars().next();
+        let la_mot_muc = matches!(
+            sau,
+            Some('/')
+                | Some(' ')
+                | Some('"')
+                | Some('\'')
+                | Some('`')
+                | Some(')')
+                | Some(',')
+                | Some(':')
+                | Some('\n')
+                | Some('\t')
+                | None
+        );
+        if !comp.is_empty() && la_mot_muc {
+            let d = goc.join(&comp);
+            if d.is_dir() && crate::config::looks_like_project(&d) {
+                *dem.entry(comp).or_default() += 1;
+            }
+        }
+        tu = start;
+    }
+    let tong: u32 = dem.values().sum();
+    let (mut nhat, mut so_nhat, mut so_nhi) = (String::new(), 0u32, 0u32);
+    for (k, v) in &dem {
+        if *v > so_nhat {
+            so_nhi = so_nhat;
+            so_nhat = *v;
+            nhat = k.clone();
+        } else if *v > so_nhi {
+            so_nhi = *v;
+        }
+    }
+    if so_nhat >= 6 && so_nhat * 4 >= tong * 3 && so_nhat > so_nhi {
+        Some(nhat)
+    } else {
+        None
+    }
+}
+
 /// Nhãn dự án cuối cùng của một phiên — **danh tính được giao**, không phải chủ đề.
 ///
 /// Ba thứ tách riêng (TODO.md «nhãn phiên gốc», 20/11):
@@ -6842,7 +6918,7 @@ fn opencode_live_session(
         s.head.as_str()
     };
     let folder = folder_for_session_ev(&s.id, nguon_ten, &ws, &scope, s.first_prompt.as_deref());
-    let folder = folder.filter(|f| !f.is_empty()).unwrap_or_else(|| {
+    let mut folder = folder.filter(|f| !f.is_empty()).unwrap_or_else(|| {
         let nhan = opencode_project_label(
             &cfg.workspace_root,
             s.project_dir.as_deref().unwrap_or(&s.directory),
@@ -6858,6 +6934,19 @@ fn opencode_live_session(
             nhan
         }
     });
+    // Bằng chứng thứ ba, chỉ khi chưa có danh tính nào: ĐƯỜNG DẪN phiên thật sự
+    // làm việc — xem `du_an_tu_duong_dan` (ngưỡng mạnh; ca 16/11 vẫn `None`).
+    if folder.is_empty() {
+        let van = format!("{}\n{}", s.head, s.tail);
+        if let Some(ten) = du_an_tu_duong_dan(&van, &ws) {
+            crate::logging::info(
+                "project_from_paths",
+                json!({ "session": s.id, "project": ten, "bytes": van.len(),
+                        "why": "đường dẫn trong nhật ký chiếm ≥75% và ≥6 lần — gán tên dự án" }),
+            );
+            folder = ten;
+        }
+    }
     let lane = lane_for_session(&s.id, &s.tail, &ws, head);
     let identity_note = history_error.into_inner().map(|err| {
         format!(
