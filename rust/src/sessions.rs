@@ -999,6 +999,26 @@ pub fn nhan_co_duoi_viec(label: &str, doing: &str, sid: &str) -> String {
     if base.ends_with(&format!("·{doing}")) {
         return base.to_string();
     }
+    // 🔴 CÙNG một lệnh, KHÁC số phút — vẫn là đuôi cũ, phải THAY chứ không NỐI.
+    //
+    // Đo 13/12 trên bản cài: nhãn ghim `[dwork]·canh-viec-1212.sh · 249 phút`
+    // gặp vòng sau `doing = "canh-viec-1212.sh · 306 phút"` — khác chuỗi nên
+    // vế `ends_with` trên trượt, và nhãn thành
+    // `…·canh-viec-1212.sh · 249 phút·canh-viec-1212.sh · 306 phút`. Nhãn dài
+    // thêm một khúc MỖI VÒNG đổi phút.
+    //
+    // Cắt theo TÊN việc (phần trước ` · `), và chỉ cắt khi phần còn lại đúng là
+    // rỗng hoặc bắt đầu bằng ` · ` — nếu không, một lệnh tên `cc` sẽ cắt nhầm
+    // đuôi `·cc1`.
+    let ten = doing.split(" · ").next().unwrap_or(&doing);
+    if !ten.is_empty() {
+        if let Some(pos) = base.rfind(&format!("·{ten}")) {
+            let sau = &base[pos + '·'.len_utf8() + ten.len()..];
+            if sau.is_empty() || sau.starts_with(" · ") {
+                return format!("{}·{doing}", &base[..pos]);
+            }
+        }
+    }
     format!("{base}·{doing}")
 }
 
