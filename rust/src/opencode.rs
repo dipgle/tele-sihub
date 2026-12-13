@@ -118,6 +118,107 @@ pub fn status_marks_at(path: &Path) -> Vec<String> {
     }
 }
 
+/// `seq` của lượt USER cuối cùng của một phiên — MỐC đặt TRƯỚC khi huba dán một
+/// khối vào ô nhập, để biết phiên đã NHẬN khối ấy chưa.
+///
+/// Sinh ra từ một nợ đo được: opencode không ghi nhật ký `.jsonl` như `claude`,
+/// nên `pipeline::delivery_transcript` không có tệp để đọc và mọi cú dán vào
+/// phiên opencode rơi vào `runin_paste_khong_do_duoc_nhat_ky` — **340 lượt** tới
+/// 13/12, 21–29 lượt/ngày trong 10–12/12, trong khi câu trả lời nằm sẵn trong
+/// kho (đo `ses_d9662bdde...`: khối `$ git -C …push` vào `session_message` lúc
+/// 01:46:36Z, đúng lượt log ghi "không đọc được nhật ký" 35,9 s).
+///
+/// Ba kết cục KHÔNG gộp (luật 11b): `Ok(Some(seq))` có lượt rồi ·
+/// `Ok(None)` đọc được, phiên chưa có lượt nào · `Err` KHÔNG ĐỌC ĐƯỢC — chỗ gọi
+/// phải nói "không kiểm chéo được", không được đọc `Err` thành "chưa có lượt".
+pub fn last_user_seq(path: &Path, session_id: &str) -> Result<Option<i64>, String> {
+    let conn = mo_kho_doc(path)?;
+    if !has_table(&conn, "session_message")? {
+        return Err(format!("{} thiếu bảng session_message", path.display()));
+    }
+    conn.query_row(
+        "SELECT MAX(seq) FROM session_message WHERE session_id = ?1 AND type = 'user'",
+        [session_id],
+        |r| r.get::<_, Option<i64>>(0),
+    )
+    .map_err(|e| format!("hỏi seq lượt user ({}): {e}", path.display()))
+}
+
+/// Chữ của MỌI lượt USER có `seq` LỚN HƠN `tu` — phần "nhật ký ghi thêm" kể từ
+/// mốc, thay cho `phan_moi_nhat_ky` của nhật ký `.jsonl`.
+///
+/// `None` = KHÔNG ĐỌC ĐƯỢC (kho mất/mở hỏng/thiếu bảng) · `Some(vec![])` = đọc
+/// được, chưa có lượt mới. Hai chuyện khác nhau: gộp chúng là đúng hình dạng
+/// "lỗi bị nuốt thành rỗng HỢP LỆ" mà luật 11b cấm.
+pub fn user_turns_after(path: &Path, session_id: &str, tu: i64) -> Option<Vec<String>> {
+    let conn = mo_kho_doc(path).ok()?;
+    if !matches!(has_table(&conn, "session_message"), Ok(true)) {
+        return None;
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT data FROM session_message \
+             WHERE session_id = ?1 AND type = 'user' AND seq > ?2 ORDER BY seq",
+        )
+        .ok()?;
+    let rows = stmt
+        .query_map(rusqlite::params![session_id, tu], |r| r.get::<_, String>(0))
+        .ok()?;
+    let mut out = Vec::new();
+    let mut bo_qua = 0usize;
+    for row in rows {
+        let data = match row {
+            Ok(d) => d,
+            Err(_) => return None,
+        };
+        match chu_luot_user(&data) {
+            Some(t) => out.push(t),
+            // Một hàng không đọc được KHÔNG được làm hỏng cả phép đọc, nhưng
+            // cũng không được biến mất im lặng (luật 3).
+            None => bo_qua += 1,
+        }
+    }
+    if bo_qua > 0 {
+        crate::logging::info(
+            "opencode_luot_user_khong_doc_duoc",
+            json!({ "path": path.display().to_string(), "session": session_id, "so_hang": bo_qua }),
+        );
+    }
+    Some(out)
+}
+
+/// Chữ của MỘT lượt USER trong `session_message.data`. Hai hình dạng đã đo trên
+/// đĩa thật: `{"time":{…},"text":"…"}` (bản đang chạy) và
+/// `{"content":[{"type":"text","text":"…"}]}` (bản cũ, cũng là hình dạng các
+/// tệp mẫu của bài kiểm dùng).
+pub fn chu_luot_user(data: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(data).ok()?;
+    if let Some(t) = v.get("text").and_then(Value::as_str) {
+        return Some(t.to_string());
+    }
+    let chu = v
+        .get("content")?
+        .as_array()?
+        .iter()
+        .filter_map(|p| p.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!chu.is_empty()).then_some(chu)
+}
+
+/// Mở kho SQLite để ĐỌC thôi. `Err` nói rõ đường dẫn — người gọi phải coi đây là
+/// "không đo được", không phải "không có gì".
+fn mo_kho_doc(path: &Path) -> Result<Connection, String> {
+    if !path.is_file() {
+        return Err(format!("chưa có kho {}", path.display()));
+    }
+    Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("mở {}: {e}", path.display()))
+}
+
 /// Đọc danh sách phiên từ kho của tài khoản.
 ///
 /// `Err` là "không đo được", không phải "không có phiên": chỗ gọi phải đẩy nó
@@ -2167,6 +2268,119 @@ mod tests {
 
     fn tap(xs: &[&str]) -> HashSet<String> {
         xs.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Kho tối thiểu cho phần "phiên đã nhận khối dán chưa": chỉ bảng
+    /// `session_message` với cột `seq` W, đúng cột mà truy vấn dùng.
+    fn kho_luot_user(rows: &[(&str, &str, i64, &str)]) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("opencode.db");
+        let c = Connection::open(&db).unwrap();
+        c.execute_batch(
+            "CREATE TABLE session_message (
+                id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+                type TEXT NOT NULL, seq INTEGER NOT NULL,
+                time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL,
+                data TEXT NOT NULL
+            );",
+        )
+        .unwrap();
+        for (i, (sid, kind, seq, data)) in rows.iter().enumerate() {
+            c.execute(
+                "INSERT INTO session_message (id,session_id,type,seq,time_created,
+                    time_updated,data) VALUES (?1,?2,?3,?4,?5,?5,?6)",
+                rusqlite::params![format!("m{i}"), sid, kind, seq, *seq * 10, data],
+            )
+            .unwrap();
+        }
+        (dir, db)
+    }
+
+    /// 🔴 Nợ đo được tới 13/12: 340 lượt `runin_paste_khong_do_duoc_nhat_ky`
+    /// (21–29/ngày trong 10–12/12) vì opencode không có nhật ký `.jsonl` —
+    /// trong khi khối dán nằm sẵn trong `session_message`. Bài này khoá cả hai
+    /// vế: MỐC lấy đúng lượt user cuối, và phần "ghi thêm" chỉ là các lượt SAU
+    /// mốc (không kể lượt cũ — kể lượt cũ là cú dán nào cũng "đã nhận").
+    #[test]
+    fn moc_va_cac_luot_user_sau_moc_doc_tu_kho() {
+        let (_d, db) = kho_luot_user(&[
+            (
+                "ses_a",
+                "user",
+                1,
+                r#"{"time":{"created":1},"text":"câu cũ"}"#,
+            ),
+            (
+                "ses_a",
+                "assistant",
+                2,
+                r#"{"content":[{"type":"text","text":"x"}]}"#,
+            ),
+            (
+                "ses_a",
+                "user",
+                3,
+                r#"{"content":[{"type":"text","text":"khối dán"}]}"#,
+            ),
+            ("ses_b", "user", 9, r#"{"text":"phiên khác"}"#),
+        ]);
+        assert_eq!(last_user_seq(&db, "ses_a").unwrap(), Some(3));
+        assert_eq!(
+            user_turns_after(&db, "ses_a", 0).unwrap(),
+            vec!["câu cũ".to_string(), "khối dán".to_string()]
+        );
+        // Mốc = lượt cuối ⟹ chưa có gì mới.
+        assert_eq!(
+            user_turns_after(&db, "ses_a", 3).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            user_turns_after(&db, "ses_a", 1).unwrap(),
+            vec!["khối dán".to_string()],
+            "chỉ lượt SAU mốc, và không lẫn lượt của phiên khác"
+        );
+        // Phiên chưa có lượt nào: đọc được, rỗng — KHÁC "không đọc được".
+        assert_eq!(last_user_seq(&db, "ses_moi").unwrap(), None);
+        assert_eq!(
+            user_turns_after(&db, "ses_moi", 0).unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    /// "Không đọc được" là trạng thái RIÊNG, không được gộp vào "rỗng": gộp thì
+    /// mọi cú dán vào phiên lạ lại thành "đã nhận" (nuốt lỗi thành rỗng hợp lệ).
+    #[test]
+    fn kho_mo_hong_la_err_chu_khong_phai_rong() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(last_user_seq(&dir.path().join("khong-co.db"), "ses_a").is_err());
+        assert_eq!(
+            user_turns_after(&dir.path().join("khong-co.db"), "ses_a", 0),
+            None
+        );
+        // Kho mở được nhưng THIẾU bảng: cũng là không đo được.
+        let db = dir.path().join("thieu-bang.db");
+        Connection::open(&db)
+            .unwrap()
+            .execute_batch("CREATE TABLE x (a)")
+            .unwrap();
+        assert!(last_user_seq(&db, "ses_a").is_err());
+        assert_eq!(user_turns_after(&db, "ses_a", 0), None);
+    }
+
+    /// Hai hình dạng `data` đã đo trên đĩa thật, và dữ liệu hỏng thì KHÔNG đoán ra chữ.
+    #[test]
+    fn chu_luot_user_doc_hai_hinh_dang() {
+        assert_eq!(
+            chu_luot_user(r#"{"time":{"created":1},"text":"[huba chạy hộ]\n$ ls"}"#).as_deref(),
+            Some("[huba chạy hộ]\n$ ls")
+        );
+        assert_eq!(
+            chu_luot_user(r#"{"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}"#)
+                .as_deref(),
+            Some("a\nb")
+        );
+        assert_eq!(chu_luot_user("{"), None);
+        assert_eq!(chu_luot_user(r#"{"time":{"created":1}}"#), None);
     }
 
     /// Mốc "bây giờ" cố định cho test; [`moi`] = những phiên VỪA cập nhật ở mốc ấy.

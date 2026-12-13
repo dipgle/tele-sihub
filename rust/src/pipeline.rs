@@ -3793,8 +3793,7 @@ fn auto_unstick_box(cfg: &Config, live: &crate::sessions::SessionsSnapshot, now_
         );
         // Mốc nhật ký ĐẶT TRƯỚC cú bấm: chỉ phần ghi thêm sau mốc này mới là bằng
         // chứng cho cú Enter NÀY (cùng khuôn `dan_vao_phien`).
-        let moc_nhat_ky = crate::sessions::find_transcript_any(cfg, &s.session_id)
-            .and_then(|p| std::fs::metadata(&p).ok().map(|m| (p, m.len())));
+        let moc_nhat_ky = nhat_ky_cua(cfg, s);
         // Phím RỜI trước, byte chỉ là đường lùi — `keys::press_enter` giữ cả
         // luật ấy lẫn số đo 30/31 lượt hụt của đường byte.
         let how = crate::keys::press_enter(window);
@@ -3833,9 +3832,13 @@ fn auto_unstick_box(cfg: &Config, live: &crate::sessions::SessionsSnapshot, now_
                 } else {
                     std::time::Duration::from_secs(XAC_NHAN_NHAT_KY_SEC)
                 };
-                let nk = moc_nhat_ky
-                    .as_ref()
-                    .and_then(|(p, tu)| cho_nhat_ky(p, *tu, cho, |m| cau_da_vao_nhat_ky(m, text)));
+                let nk = moc_nhat_ky.as_ref().and_then(|nk| {
+                    cho_nhat_ky(
+                        || nk.luot_moi(),
+                        cho,
+                        |v| v.iter().any(|chu| cau_khop_o_nhap(chu, text)),
+                    )
+                });
                 let d = unstick_done(o, nk);
                 if d == UnstickDone::Unverified {
                     logging::warn(
@@ -8988,14 +8991,28 @@ enum DanVao {
 /// tự ghi khi NHẬN một lượt — không đọc sai được vì màn vẽ chậm hay khối dán bị
 /// rút gọn thành nhãn.
 pub fn khoi_da_vao_nhat_ky(phan_moi: &str, lenh: &str) -> bool {
-    let neo = format!("$ {}", lenh.chars().take(60).collect::<String>());
     phan_moi.lines().any(|l| {
         // Lọc rẻ bằng phần ASCII của nhãn — không đòi chữ có dấu nằm nguyên văn.
         if !l.contains("huba ch") {
             return false;
         }
-        chu_nhap_cua_dong(l).is_some_and(|chu| chu.contains("[huba chạy hộ") && chu.contains(&neo))
+        chu_nhap_cua_dong(l).is_some_and(|chu| co_khoi_chay_ho(&chu, lenh))
     })
+}
+
+/// Chữ của MỘT lượt nhập có phải khối `[huba chạy hộ]` của ĐÚNG lệnh `lenh`
+/// không. Dùng chung cho nhật ký `.jsonl` của Claude và lượt `user` của opencode:
+/// hai nguồn khác hình dạng, cùng một câu hỏi.
+fn co_khoi_chay_ho(chu: &str, lenh: &str) -> bool {
+    let neo = format!("$ {}", lenh.chars().take(60).collect::<String>());
+    chu.contains("[huba chạy hộ") && chu.contains(&neo)
+}
+
+/// Như [`co_khoi_chay_ho`] nhưng cho CHỮ của một lượt `user` opencode lấy từ kho
+/// `session_message` — công khai để bài kiểm tích hợp neo được đúng phép đo mà
+/// `/runin` dùng, không chép lại luật.
+pub fn khoi_vao_luot_user_opencode(chu: &str, lenh: &str) -> bool {
+    co_khoi_chay_ho(chu, lenh)
 }
 
 /// Chữ mà MỘT dòng nhật ký `.jsonl` ghi là phiên vừa NHẬN làm lượt nhập — lượt
@@ -9039,6 +9056,15 @@ pub(crate) fn chu_nhap_cua_dong(l: &str) -> Option<String> {
 /// kỳ lượt nhập mới nào KHÔNG phải của máy (thông báo subagent/liên phiên, phản
 /// hồi hook đều mở bằng `<` hoặc câu mẫu cố định).
 pub fn cau_da_vao_nhat_ky(phan_moi: &str, o_nhap: &str) -> bool {
+    phan_moi
+        .lines()
+        .filter_map(chu_nhap_cua_dong)
+        .any(|chu| cau_khop_o_nhap(&chu, o_nhap))
+}
+
+/// Chữ của MỘT lượt nhập có khớp với chữ đang thấy trong ô nhập không — THUẦN,
+/// dùng chung cho dòng nhật ký `.jsonl` của Claude và lượt `user` của opencode.
+fn cau_khop_o_nhap(chu: &str, o_nhap: &str) -> bool {
     let sq = crate::keys::squash_box;
     let o = sq(o_nhap);
     if o.is_empty() {
@@ -9048,40 +9074,38 @@ pub fn cau_da_vao_nhat_ky(phan_moi: &str, o_nhap: &str) -> bool {
     let n = o.chars().count();
     let dau: String = o.chars().take(16).collect();
     let duoi: String = o.chars().skip(n.saturating_sub(16)).collect();
-    phan_moi.lines().filter_map(chu_nhap_cua_dong).any(|chu| {
-        if nhan_dan {
-            let t = chu.trim_start();
-            return !(t.starts_with('<')
-                || t.starts_with("Stop hook feedback")
-                || t.starts_with("Another Claude session"));
-        }
-        let c = sq(&chu);
-        if n < 16 {
-            c == o
-        } else {
-            c.contains(&dau) && c.contains(&duoi)
-        }
-    })
+    if nhan_dan {
+        let t = chu.trim_start();
+        return !(t.starts_with('<')
+            || t.starts_with("Stop hook feedback")
+            || t.starts_with("Another Claude session"));
+    }
+    let c = sq(chu);
+    if n < 16 {
+        c == o
+    } else {
+        c.contains(&dau) && c.contains(&duoi)
+    }
 }
 
 /// Chờ nhật ký nhận khối, tối đa bao lâu. Nhận một lượt thì `claude` ghi ngay
 /// (dưới 1 s ở máy lành) — 8 s là chỗ cho máy nặng, không phải cho may rủi.
 const XAC_NHAN_NHAT_KY_SEC: u64 = 8;
 
-/// Chờ tới khi phần nhật ký ghi thêm từ byte `tu` thoả `thay`, tối đa `cho`
-/// (`Duration::ZERO` = đọc đúng một lần). Ba kết cục, không gộp:
-/// `Some(true)` thấy · `Some(false)` đọc được mà không thấy · `None` chưa lần
-/// nào đọc được — "không đọc được" không phải "không có".
+/// Chờ tới khi phần nhật ký GHI THÊM (kể từ mốc đặt trước khi gõ) thoả `thay`,
+/// tối đa `cho` (`Duration::ZERO` = đọc đúng một lần). `doc` đọc phần ghi thêm
+/// ấy và trả `None` khi lần đọc này hỏng. Ba kết cục, không gộp: `Some(true)`
+/// thấy · `Some(false)` đọc được mà không thấy · `None` chưa lần nào đọc được —
+/// "không đọc được" không phải "không có".
 fn cho_nhat_ky(
-    path: &std::path::Path,
-    tu: u64,
+    doc: impl Fn() -> Option<Vec<String>>,
     cho: std::time::Duration,
-    thay: impl Fn(&str) -> bool,
+    thay: impl Fn(&[String]) -> bool,
 ) -> Option<bool> {
     let het = std::time::Instant::now() + cho;
     let mut doc_duoc = false;
     loop {
-        if let Some(m) = phan_moi_nhat_ky(path, tu) {
+        if let Some(m) = doc() {
             doc_duoc = true;
             if thay(&m) {
                 return Some(true);
@@ -9104,14 +9128,82 @@ fn phan_moi_nhat_ky(path: &std::path::Path, tu: u64) -> Option<String> {
     Some(String::from_utf8_lossy(&b).into_owned())
 }
 
-fn cho_nhat_ky_nhan(path: &std::path::Path, tu: u64, lenh: &str) -> bool {
+/// NGUỒN ĐỐI CHIẾU "phiên đã nhận khối dán chưa" — hai CLI ghi hai kiểu:
+/// `claude` viết nhật ký `.jsonl` (đọc phần ghi thêm từ byte `tu`), `opencode`
+/// ghi `session_message` trong SQLite (đọc các lượt `user` có `seq` lớn hơn
+/// mốc). Cùng một câu hỏi, cùng ba kết cục "đọc được / không thấy / không đọc
+/// được" — chỉ khác hình dạng nguồn, không khác luật.
+enum NhatKy {
+    /// `(tệp nhật ký, byte mốc)`.
+    Tep(std::path::PathBuf, u64),
+    /// `(kho SQLite, id phiên, seq mốc)`.
+    Opencode {
+        db: std::path::PathBuf,
+        session: String,
+        tu_seq: i64,
+    },
+}
+
+impl NhatKy {
+    /// Các lượt nhập MỚI kể từ mốc, đã bóc khỏi hình dạng của nguồn (`claude`:
+    /// từng dòng JSONL; `opencode`: từng hàng `user`). `None` = lần đọc này hỏng.
+    fn luot_moi(&self) -> Option<Vec<String>> {
+        match self {
+            NhatKy::Tep(p, tu) => {
+                phan_moi_nhat_ky(p, *tu).map(|m| m.lines().filter_map(chu_nhap_cua_dong).collect())
+            }
+            NhatKy::Opencode {
+                db,
+                session,
+                tu_seq,
+            } => crate::opencode::user_turns_after(db, session, *tu_seq),
+        }
+    }
+}
+
+fn cho_nhat_ky_nhan(nk: &NhatKy, lenh: &str) -> bool {
     cho_nhat_ky(
-        path,
-        tu,
+        || nk.luot_moi(),
         std::time::Duration::from_secs(XAC_NHAN_NHAT_KY_SEC),
-        |m| khoi_da_vao_nhat_ky(m, lenh),
+        |v| v.iter().any(|chu| co_khoi_chay_ho(chu, lenh)),
     )
     .unwrap_or(false)
+}
+
+/// Dựng nguồn đối chiếu cho phiên này; MỐC đặt NGAY BÂY GIỜ, trước khi gõ.
+///
+/// `None` = không dựng được (không tìm thấy nhật ký / kho không đọc được) — chỗ
+/// gọi phải NÓI ra; đọc `None` thành "phiên chưa nhận" là bịa.
+fn nhat_ky_cua(cfg: &Config, s: &crate::sessions::LiveSession) -> Option<NhatKy> {
+    if let Some(acc) = tai_khoan_opencode(cfg, &s.account) {
+        let db = crate::opencode::db_path(&acc);
+        return match crate::opencode::last_user_seq(&db, &s.session_id) {
+            // Chưa có lượt nào ⟹ mốc 0: mọi lượt user của phiên đều là "ghi thêm".
+            Ok(tu_seq) => Some(NhatKy::Opencode {
+                db,
+                session: s.session_id.clone(),
+                tu_seq: tu_seq.unwrap_or(0),
+            }),
+            Err(e) => {
+                logging::warn(
+                    "runin_paste_khong_doc_duoc_so_opencode",
+                    json!({ "session": s.session_id, "account": s.account,
+                            "db": db.display().to_string(), "err": e }),
+                );
+                None
+            }
+        };
+    }
+    crate::sessions::delivery_transcript(cfg, s)
+        .and_then(|p| std::fs::metadata(&p).ok().map(|m| NhatKy::Tep(p, m.len())))
+}
+
+/// Hàng tài khoản của phiên khi nó là opencode — `None` cho phiên Claude, tên
+/// tài khoản lạ, và mọi thứ không phải opencode.
+fn tai_khoan_opencode(cfg: &Config, account: &str) -> Option<crate::config::ClaudeAccountCfg> {
+    cfg.claude_accounts_or_ambient()
+        .into_iter()
+        .find(|a| a.name == account && a.is_opencode())
 }
 
 /// Màn khai "đã gửi" — ĐỐI CHIẾU với nhật ký phiên. Nhật ký chưa nhận thì nhìn lại
@@ -9120,21 +9212,21 @@ fn cho_nhat_ky_nhan(path: &std::path::Path, tu: u64, lenh: &str) -> bool {
 /// ở đó), rồi đo lại. Ô mang chữ KHÁC (bản nháp của người đang gõ) ⟹ KHÔNG bấm:
 /// gửi hộ bản nháp của người khác tệ hơn để khối nằm chờ.
 fn xac_nhan_da_gui(
-    nhat_ky: Option<(&std::path::Path, u64)>,
+    nhat_ky: Option<&NhatKy>,
     w: i64,
     s: &crate::sessions::LiveSession,
     block: &str,
     line: &str,
 ) -> DanVao {
-    let Some((p, tu)) = nhat_ky else {
+    let Some(nk) = nhat_ky else {
         logging::warn(
             "runin_paste_khong_do_duoc_nhat_ky",
-            json!({ "session": s.session_id,
+            json!({ "session": s.session_id, "account": s.account,
                     "effect": "không tìm/đọc được nhật ký phiên — tin MÀN, coi là đã gửi (KHÔNG kiểm chéo được)" }),
         );
         return DanVao::DaGui;
     };
-    if cho_nhat_ky_nhan(p, tu, line) {
+    if cho_nhat_ky_nhan(nk, line) {
         return DanVao::DaGui;
     }
     let man = crate::keys::screen_text(w);
@@ -9169,7 +9261,7 @@ fn xac_nhan_da_gui(
     );
     if bam {
         let how = crate::keys::press_enter(w);
-        if cho_nhat_ky_nhan(p, tu, line) {
+        if cho_nhat_ky_nhan(nk, line) {
             logging::info(
                 "runin_paste_cuu_bang_enter",
                 json!({ "session": s.session_id, "how": format!("{how:?}") }),
@@ -9202,21 +9294,16 @@ fn dan_vao_phien(
     let _lane = crate::exec::urgent();
     // Mốc nhật ký ĐẶT TRƯỚC khi gõ: mọi thứ ghi thêm sau mốc này mới là bằng chứng
     // cho lượt dán NÀY, không phải một lượt cũ cùng lệnh.
-    let nhat_ky = crate::sessions::delivery_transcript(cfg, s)
-        .and_then(|p| std::fs::metadata(&p).ok().map(|m| (p, m.len())));
+    let nhat_ky = nhat_ky_cua(cfg, s);
     match crate::keys::window_of(&s.tty) {
         // Cú Enter rời nằm ở MỘT chỗ (`keys::type_and_send`) — bản chép tay cũ
         // nuốt lỗi bằng `let _ = press(…)`, đúng hình dạng luật 3 cấm.
         Ok(Some(w)) => match paste_target_ok(w, &s.tty, &s.session_id) {
             Ok(()) => match crate::keys::type_and_send(w, block) {
                 // Màn nói "đã đi" — CHƯA đủ; hỏi nhật ký phiên (xem `xac_nhan_da_gui`).
-                Ok(crate::keys::Delivered::Gone) => xac_nhan_da_gui(
-                    nhat_ky.as_ref().map(|(p, n)| (p.as_path(), *n)),
-                    w,
-                    s,
-                    block,
-                    line,
-                ),
+                Ok(crate::keys::Delivered::Gone) => {
+                    xac_nhan_da_gui(nhat_ky.as_ref(), w, s, block, line)
+                }
                 Ok(other) => DanVao::NamTrongO(format!("{other:?}")),
                 Err(e) => DanVao::ChuaDan(e.to_string()),
             },
@@ -21727,6 +21814,81 @@ pub fn run_once(db: &Db, cfg: &Config) -> Result<CycleSummary> {
 //    hay vào một dòng `retain` cụ thể: vá lại bằng một cách viết khác mà vẫn gỡ
 //    nút thì nó vẫn phải ĐỎ.
 // ══════════════════════════════════════════════════════════════════════════════
+#[cfg(test)]
+mod nhat_ky_opencode_tests {
+    use super::*;
+
+    fn acc(name: &str, cli: Option<&str>) -> crate::config::ClaudeAccountCfg {
+        crate::config::ClaudeAccountCfg {
+            name: name.to_string(),
+            cli: cli.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    /// Dây nối: phiên của tài khoản `cli: opencode` phải đối chiếu bằng KHO
+    /// SQLite, phiên Claude thì không. Trước 13/12 dây này không tồn tại nên mọi
+    /// cú dán vào phiên opencode rơi vào "không tìm/đọc được nhật ký".
+    #[test]
+    fn chon_dung_nguon_doi_chieu_theo_cli_cua_tai_khoan() {
+        let cfg = Config {
+            claude_accounts: vec![acc("acc8", Some("opencode")), acc("acc9", None)],
+            ..Config::default()
+        };
+        let oc = tai_khoan_opencode(&cfg, "acc8").expect("acc8 là opencode");
+        assert_eq!(oc.name, "acc8");
+        assert!(tai_khoan_opencode(&cfg, "acc9").is_none(), "acc9 là Claude");
+        assert!(
+            tai_khoan_opencode(&cfg, "khong-co").is_none(),
+            "tên lạ không được đoán ra opencode"
+        );
+        // `cli` viết hoa/thừa khoảng trắng vẫn phải nhận (cùng luật `is_opencode`).
+        let cfg2 = Config {
+            claude_accounts: vec![acc("acc8", Some(" OpenCode "))],
+            ..Config::default()
+        };
+        assert!(tai_khoan_opencode(&cfg2, "acc8").is_some());
+    }
+
+    /// Hai nguồn, MỘT luật "đã nhận": khối của đúng lệnh, sai lệnh thì không.
+    #[test]
+    fn cung_luat_nhan_khoi_cho_hai_hinh_dang_nguon() {
+        let lenh = "git -C /x push origin main";
+        let khoi =
+            format!("[huba chạy hộ]\n$ {lenh}\n✅ xong (1.1s)\n[stderr] Everything up-to-date");
+        assert!(khoi_vao_luot_user_opencode(&khoi, lenh));
+        // Lượt cũ của lệnh KHÁC không được tính — nếu không, cú dán nào cũng "đã nhận".
+        assert!(!khoi_vao_luot_user_opencode(
+            "[huba chạy hộ]\n$ git -C /x push origin lan/khac\n✅ xong",
+            lenh
+        ));
+        // Phiên tự nhắc tới lệnh mà không có khối của huba cũng không tính.
+        assert!(!khoi_vao_luot_user_opencode(
+            &format!("chạy `{lenh}` xong rồi"),
+            lenh
+        ));
+        assert!(!khoi_vao_luot_user_opencode("", lenh));
+    }
+
+    /// `NhatKy::Opencode` đọc đúng phần GHI THÊM từ kho, và "kho hỏng" phải là
+    /// `không đọc được` (None) chứ không phải "chưa nhận" (rỗng).
+    #[test]
+    fn nguon_opencode_doc_phan_ghi_them_va_khong_doi_hong_thanh_rong() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            (NhatKy::Opencode {
+                db: dir.path().join("khong-co.db"),
+                session: "ses_a".into(),
+                tu_seq: 0,
+            })
+            .luot_moi(),
+            None
+        );
+        let nk = NhatKy::Tep(dir.path().join("cung-khong-co.jsonl"), 0);
+        assert_eq!(nk.luot_moi(), None, "tệp hỏng cũng là không đọc được");
+    }
+}
+
 #[cfg(test)]
 mod opencode_shot_say_tests {
     use super::*;
