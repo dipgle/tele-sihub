@@ -370,3 +370,64 @@ fn duplicated_rows_of_one_id_do_not_grow_the_tail_each_cycle() {
         truoc = rows[0].label.clone();
     }
 }
+
+// ── Sổ ghim KHÔNG giữ ĐUÔI VIỆC (Hà 13/12 20:27: `[dwork]·canh-viec-1212.sh · 249 phút`) ─────────────────────────────
+//
+// Hai lỗi cộng lại: `doing` khai "đang chạy lệnh" nhờ một script canh nền `setsid`
+// còn là con của `opencode serve`, và `label_sessions` NHÚNG đuôi ấy vào `label`
+// trước khi ghim ⇒ sổ ghim giữ nó vĩnh viễn. `apply_pins` phải (a) không ghim
+// đuôi việc, (b) SỬA sổ đã nhiễm.
+
+use huba::ten_phien::{nhan_khong_duoi_viec, Pin};
+
+#[test]
+fn a_pin_never_keeps_the_live_work_tail() {
+    // Ca thật: đuôi "đang chạy canh-viec-1212.sh" đã chết, doing nay là tên việc.
+    assert_eq!(
+        nhan_khong_duoi_viec(
+            "[dwork]·canh-viec-1212.sh · 249 phút",
+            "dwork review session setup"
+        ),
+        "[dwork]"
+    );
+    // Trùng đúng `doing` hiện tại.
+    assert_eq!(
+        nhan_khong_duoi_viec("[huba]·sleep · 2 phút", "sleep · 2 phút"),
+        "[huba]"
+    );
+    // Dạng "dưới 1 phút" (ca `[huba]·phien.sh · dưới 1 phút` trong chính sổ này).
+    assert_eq!(
+        nhan_khong_duoi_viec("[huba]·phien.sh · dưới 1 phút", ""),
+        "[huba]"
+    );
+    // ĐỐI CHỨNG NGƯỢC: tên việc bình thường không có khuôn `<…> · <N> phút` ⟹ giữ nguyên.
+    assert_eq!(
+        nhan_khong_duoi_viec("[sbtc]·Kiểm tra sbtc sau khởi động lại", ""),
+        "[sbtc]·Kiểm tra sbtc sau khởi động lại"
+    );
+    assert_eq!(
+        nhan_khong_duoi_viec("[dwork]·fix nốt việc giở…", ""),
+        "[dwork]·fix nốt việc giở…"
+    );
+    assert_eq!(
+        nhan_khong_duoi_viec("[dwork/A-DSIGN]", ""),
+        "[dwork/A-DSIGN]"
+    );
+    assert_eq!(nhan_khong_duoi_viec("", ""), "");
+}
+
+#[test]
+fn a_poisoned_book_is_repaired_on_the_next_pass() {
+    let mut b = PinBook::default();
+    b.pins.insert(
+        "ses_poison".into(),
+        Pin {
+            label: "[dwork]·canh-viec-1212.sh · 249 phút".into(),
+            seen: T0,
+        },
+    );
+    let mut rows = vec![hang("ses_poison", "[dwork]", 1)];
+    apply_pins(&mut rows, &mut b, ROOT, T0 + 60);
+    assert_eq!(rows[0].label, "[dwork]", "hàng không còn mang đuôi chết");
+    assert_eq!(b.pins["ses_poison"].label, "[dwork]", "sổ đã được SỬA");
+}

@@ -2148,6 +2148,35 @@ pub fn doing_lenh_dang_chay(cmd: &str, giay: Option<i64>) -> String {
     }
 }
 
+/// Tiến trình con của `opencode serve` có phải VIỆC CỦA LƯỢT ĐANG CHẠY không —
+/// hay chỉ là rác của một lượt cũ còn sống.
+///
+/// 🔴 Hà 13/12 (ảnh chụp 20:27): *"Phiên dừng rồi vẫn báo đang chạy là sao"* —
+/// hàng `[dwork]·canh-viec-1212.sh · 142 phút` trong khi sổ opencode ghi phiên
+/// đã RẢNH 37 phút. Gốc: `canh-viec-1212.sh` là script canh nền chạy `setsid`
+/// (pid 3047685, giờ đã 2h24), PPID vẫn là `opencode serve` của phiên ấy, nên
+/// `opencode_tool_process` thấy "có con" và khai "đang chạy lệnh" MÃI MÃI —
+/// cùng lúc nó chặn luôn câu "phiên vừa xong" (watch chỉ nói khi working đổi).
+///
+/// Luật: con BẮT ĐẦU TRƯỚC mốc `time_idle` gần nhất thì nó thuộc lượt ĐÃ XONG,
+/// không phải lượt đang chạy. Giữ đúng ca sổ chậm ghi busy (lượt vừa mở, con
+/// mới sinh sau mốc idle cũ ⟹ vẫn tin con), và không đoán khi thiếu số đo
+/// (luật 11b: `None` ≠ "rảnh").
+pub fn con_la_viec_cua_luot_nay(
+    elapsed_sec: Option<i64>,
+    idle_ms: Option<i64>,
+    now_ms: i64,
+) -> bool {
+    let (Some(giay), Some(idle)) = (elapsed_sec, idle_ms) else {
+        return true;
+    };
+    if giay <= 0 {
+        return true;
+    }
+    let bat_dau_ms = now_ms - giay.saturating_mul(1000);
+    bat_dau_ms >= idle
+}
+
 /// Con SỐNG SUỐT PHIÊN (MCP `project-agent`) — không phải bằng chứng "đang chạy
 /// một lệnh". Mọi server opencode đều có con này (đo 11/12: 5/5 server).
 fn la_mcp_song_suot(cmd: &str) -> bool {
@@ -7697,6 +7726,7 @@ pub fn snapshot(cfg: &Config) -> SessionsSnapshot {
             }
         }
         for s in rows {
+            let idle_ms = s.idle_ms;
             let binding = bindings.get(&s.id);
             let tty = binding.map(|b| b.tty.clone()).unwrap_or_default();
             if let Some(song) = &tui_song {
@@ -7744,19 +7774,36 @@ pub fn snapshot(cfg: &Config) -> SessionsSnapshot {
                 .map(|(id, _)| *id)
                 .unwrap_or(0);
             if let Some((tool_pid, p)) = procs.opencode_tool_process(row.pid) {
-                if !row.working {
+                // Có con KHÔNG bằng "đang chạy việc": script canh nền `setsid`
+                // sống qua nhiều lượt (Hà 13/12 — xem `con_la_viec_cua_luot_nay`).
+                if con_la_viec_cua_luot_nay(
+                    p.elapsed_sec,
+                    idle_ms,
+                    chrono::Utc::now().timestamp_millis(),
+                ) {
+                    if !row.working {
+                        crate::logging::info(
+                            "opencode_busy_by_tool",
+                            json!({ "session": row.session_id, "pid": row.pid,
+                                    "tool_pid": tool_pid,
+                                    "cmd": crate::exec::truncate(&p.command, 120),
+                                    "why": "con của `opencode serve` đang chạy — sổ busy/idle chưa cập nhật trong lượt" }),
+                        );
+                    }
+                    row.working = true;
+                    // `doing` = đúng thứ khung nhãn đang đọc (sessions.rs `label_sessions`),
+                    // nên Telegram, `huba sessions` và portal nói cùng một câu.
+                    row.doing = doing_lenh_dang_chay(&p.command, p.elapsed_sec);
+                } else {
                     crate::logging::info(
-                        "opencode_busy_by_tool",
+                        "opencode_tool_song_sau_luot",
                         json!({ "session": row.session_id, "pid": row.pid,
                                 "tool_pid": tool_pid,
                                 "cmd": crate::exec::truncate(&p.command, 120),
-                                "why": "con của `opencode serve` đang chạy — sổ busy/idle chưa cập nhật trong lượt" }),
+                                "elapsed_sec": p.elapsed_sec, "idle_ms": idle_ms,
+                                "why": "con sinh TRƯỚC mốc idle gần nhất ⟹ rác của lượt cũ (canh nền), không phải đang chạy việc" }),
                     );
                 }
-                row.working = true;
-                // `doing` = đúng thứ khung nhãn đang đọc (sessions.rs `label_sessions`),
-                // nên Telegram, `huba sessions` và portal nói cùng một câu.
-                row.doing = doing_lenh_dang_chay(&p.command, p.elapsed_sec);
             } else if procs.running_shell(row.pid) && !row.working {
                 crate::logging::info(
                     "opencode_busy_by_shell",
@@ -12418,6 +12465,38 @@ mod doing_va_tien_trinh_con_tests {
             "sleep"
         );
         assert_eq!(doing_lenh_dang_chay("", Some(90)), "");
+    }
+
+    /// 🔴 Hà 13/12 20:27: hàng `[dwork]·canh-viec-1212.sh · 142 phút` khi phiên
+    /// đã RẢNH 37 phút — script canh nền `setsid` sống qua nhiều lượt.
+    #[test]
+    fn con_sinh_truoc_moc_idle_khong_phai_dang_chay_viec() {
+        // Số đo thật của ca: now 1797168518 s, canh nền chạy 8649 s,
+        // idle gần nhất 1797166271597 ms (37 phút trước).
+        let now = 1_797_168_518_000_i64;
+        let idle = 1_797_166_271_597_i64;
+        assert!(
+            !con_la_viec_cua_luot_nay(Some(8_649), Some(idle), now),
+            "con sinh trước mốc idle 106 phút ⟹ rác của lượt cũ, KHÔNG phải đang chạy"
+        );
+        // Lượt mới vừa mở, con mới sinh SAU mốc idle cũ ⟹ tin con (sổ chậm ghi busy).
+        assert!(con_la_viec_cua_luot_nay(Some(5), Some(idle), now));
+        // Sát mốc idle: idle cách `now` 2 247 s — con chạy 2 246 s là sinh SAU mốc
+        // (lượt mới, sổ chưa kịp ghi busy) ⟹ tin; chạy 2 248 s là sinh TRƯỚC ⟹ không.
+        assert!(con_la_viec_cua_luot_nay(Some(2_246), Some(idle), now));
+        assert!(!con_la_viec_cua_luot_nay(Some(2_248), Some(idle), now));
+    }
+
+    /// Luật 11b: thiếu SỐ ĐO thì không kết luận — giữ cách cũ (tin con), không
+    /// được đọc `None` thành "rảnh" (nếu không, mọi phiên trên kho thiếu cột
+    /// `time_idle` sẽ vĩnh viễn không báo "đang chạy").
+    #[test]
+    fn thieu_so_do_thi_giu_cach_cu() {
+        assert!(con_la_viec_cua_luot_nay(None, Some(1), 10_000));
+        assert!(con_la_viec_cua_luot_nay(Some(9_999), None, 10_000));
+        // Tuổi 0 / âm (ps không đọc được) — không có mốc bắt đầu, giữ cách cũ.
+        assert!(con_la_viec_cua_luot_nay(Some(0), Some(9_999), 10_000));
+        assert!(con_la_viec_cua_luot_nay(Some(-1), Some(9_999), 10_000));
     }
 
     // ── Con của `opencode serve`: có lệnh chạy thì thấy, MCP thì bỏ qua ──────

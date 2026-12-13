@@ -62,6 +62,11 @@ pub struct OcSession {
     /// `time_idle` của `session_v2` ([`fill_state_v2`]).
     #[serde(skip)]
     pub busy: Option<bool>,
+    /// Mốc `time_idle` gần nhất (ms) — lúc phiên THÔI làm việc. Dùng để phán
+    /// một tiến trình con còn sống có thuộc LƯỢT ĐANG CHẠY hay là rác của lượt
+    /// cũ (script canh nền `setsid`/`nohup` sống qua nhiều lượt).
+    #[serde(skip)]
+    pub idle_ms: Option<i64>,
     /// Chữ lượt USER đầu tiên (`session_message`) — ghép cửa sổ mở bằng
     /// `--prompt` mà không có `--session` ([`lien_ket_thieu`]).
     #[serde(skip)]
@@ -483,18 +488,19 @@ fn fill_state_v2(
             ))
         })
         .map_err(|e| format!("truy vấn trạng thái session_v2: {e}"))?;
-    let mut state: BTreeMap<String, Option<bool>> = BTreeMap::new();
+    let mut state: BTreeMap<String, (Option<bool>, Option<i64>)> = BTreeMap::new();
     for row in rows {
         let (id, agent, busy_at, idle_at) =
             row.map_err(|e| format!("đọc trạng thái session_v2: {e}"))?;
         if agent.as_deref() == Some("huba-fork") {
             forks.insert(id.clone());
         }
-        state.insert(id, busy_state(busy_at, idle_at));
+        state.insert(id, (busy_state(busy_at, idle_at), idle_at));
     }
     for s in sessions.iter_mut() {
-        if let Some(b) = state.get(&s.id) {
+        if let Some((b, idle)) = state.get(&s.id) {
             s.busy = *b;
+            s.idle_ms = *idle;
         }
     }
     Ok(forks)
@@ -1191,6 +1197,7 @@ fn query_sessions(
                 id,
                 title,
                 directory,
+                idle_ms: None,
                 model: parse_model(&model_raw),
                 // 🔴 KHÔNG dùng `tokens_*` của bảng session: đó là SỐ CỘNG DỒN
                 // của cả phiên (đo 12/11: input 365 488 · cache.read 72 256 512

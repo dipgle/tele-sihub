@@ -28,6 +28,49 @@ use serde::{Deserialize, Serialize};
 
 use crate::sessions::LiveSession;
 
+/// Nhãn ghim KHÔNG được giữ ĐUÔI VIỆC — đuôi ấy là dữ liệu SỐNG, đóng băng nó
+/// sinh ra nhãn NÓI DỐI.
+///
+/// 🔴 Hà 13/12 20:27: thẻ Telegram vẫn ghi `[dwork]·canh-viec-1212.sh · 249 phút`
+/// bốn tiếng sau khi phiên đã rảnh. Hai lỗi cộng lại: `doing` khai "đang chạy
+/// lệnh" nhờ một script canh nền `setsid` còn là con của `opencode serve` (vá ở
+/// `sessions::con_la_viec_cua_luot_nay`), và `label_sessions` đã NHÚNG đuôi ấy
+/// vào `label` TRƯỚC khi ghim, nên sổ ghim giữ nó vĩnh viễn — kể cả khi `doing`
+/// đã đổi thành tên việc khác.
+///
+/// Bỏ đúng phần đuôi: (a) trùng `doing` hiện tại; (b) có HÌNH DẠNG đuôi do
+/// `doing_lenh_dang_chay` sinh ra (`<việc> · <N> phút` / `<việc> · dưới 1 phút`)
+/// — (b) là đường SỬA cho những sổ ghim đã bị nhiễm từ trước.
+pub fn nhan_khong_duoi_viec(label: &str, doing: &str) -> String {
+    let label = label.trim_end();
+    let doing = doing.trim();
+    if !doing.is_empty() {
+        if let Some(base) = label.strip_suffix(&format!("·{doing}")) {
+            return base.trim_end_matches('·').to_string();
+        }
+    }
+    // `<tên> · dưới 1 phút` ở cuối nhãn.
+    if let Some(pos) = label.rfind(" · dưới 1 phút") {
+        if let Some(cat) = label[..pos].rfind('·') {
+            return label[..cat].trim_end_matches('·').to_string();
+        }
+    }
+    // `<tên> · <N> phút` ở cuối nhãn — cắt đúng chỗ: bỏ phần thời gian, rồi bỏ
+    // luôn TÊN VIỆC (đoạn giữa dấu `·` cuối và phần thời gian).
+    if let Some(pos) = label.rfind(" phút") {
+        let truoc = &label[..pos];
+        if let Some(sep) = truoc.rfind(" · ") {
+            let so = truoc[sep + " · ".len()..].trim();
+            if !so.is_empty() && so.chars().all(|c| c.is_ascii_digit()) {
+                if let Some(cat) = truoc[..sep].rfind('·') {
+                    return truoc[..cat].trim_end_matches('·').to_string();
+                }
+            }
+        }
+    }
+    label.to_string()
+}
+
 /// Ghim của phiên không thấy quá chừng này thì bỏ.
 const GIU_GIAY: i64 = 14 * 86_400;
 /// Làm mới mốc «đã thấy» không thường hơn chừng này (đỡ ghi đĩa mỗi vòng).
@@ -164,6 +207,16 @@ fn duoi_la_viec(label: &str, id: &str) -> bool {
 /// Áp ghim lên các hàng. Trả `true` khi sổ có đổi (chỗ gọi mới ghi đĩa).
 pub fn apply_pins(rows: &mut [LiveSession], book: &mut PinBook, root_name: &str, now: i64) -> bool {
     let mut changed = false;
+    // 0. SỬA sổ: nhãn ghim cũ có thể đã nuốt ĐUÔI VIỆC (`… · 249 phút`) — xem
+    // `nhan_khong_duoi_viec`. Sửa một lần rồi thôi; đuôi sống do
+    // `label_sessions` + `nhan_co_duoi_viec` gắn lại ở mỗi vòng.
+    for p in book.pins.values_mut() {
+        let sach = nhan_khong_duoi_viec(&p.label, "");
+        if sach != p.label {
+            p.label = sach;
+            changed = true;
+        }
+    }
     // 1. ghim / áp ghim từng hàng
     for r in rows.iter_mut() {
         if r.host == "shell" || r.session_id.is_empty() || r.label.trim().is_empty() {
@@ -174,7 +227,7 @@ pub fn apply_pins(rows: &mut [LiveSession], book: &mut PinBook, root_name: &str,
                 book.pins.insert(
                     r.session_id.clone(),
                     Pin {
-                        label: r.label.clone(),
+                        label: nhan_khong_duoi_viec(&r.label, &r.doing),
                         seen: now,
                     },
                 );
@@ -183,7 +236,7 @@ pub fn apply_pins(rows: &mut [LiveSession], book: &mut PinBook, root_name: &str,
             Some(p) => {
                 if is_neutral(&p.label, root_name) && !is_neutral(&r.label, root_name) {
                     // được giao dự án THẬT lần đầu: nâng đúng một lần rồi ghim luôn
-                    p.label = r.label.clone();
+                    p.label = nhan_khong_duoi_viec(&r.label, &r.doing);
                     p.seen = now;
                     changed = true;
                 } else if duoi_la_ma(&p.label, &r.session_id)
@@ -195,13 +248,13 @@ pub fn apply_pins(rows: &mut [LiveSession], book: &mut PinBook, root_name: &str,
                     // dữ liệu ⟹ khi doing có nghĩa, nâng ĐÚNG MỘT LẦN rồi ghim
                     // (đuôi sau đó lại đóng băng như luật 1). Ghim do chủ máy tự
                     // đặt không mang đuôi mã nên không bị nhánh này đụng.
-                    p.label = r.label.clone();
+                    p.label = nhan_khong_duoi_viec(&r.label, &r.doing);
                     p.seen = now;
                     changed = true;
                 } else if them_lan_cung_du_an(&p.label, &r.label) {
                     // Hà 24/11 («Tên vẫn thiếu», `[dwork]` thay vì `[dwork/dci]`): phiên mới mở chưa nói gì nên ghim
                     // `[dwork]`; làn đến sau là chi tiết CÙNG dự án, không phải đổi danh tính ⟹ nâng đúng một lần.
-                    p.label = r.label.clone();
+                    p.label = nhan_khong_duoi_viec(&r.label, &r.doing);
                     p.seen = now;
                     changed = true;
                 } else {
