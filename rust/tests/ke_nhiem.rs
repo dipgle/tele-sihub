@@ -62,3 +62,50 @@ fn khai_chi_khi_co_hubd_song_doc_so() {
     let chet = hubd_doc_so(Some("4242"), |_| false).unwrap_err();
     assert!(chet.contains("4242"), "lý do phải nêu pid: {chet}");
 }
+
+// ── Chỉ CÙNG CÂY/LÀN mới là kế nhiệm (dwork/review 15/12 05:17Z) ──────────────────────────────────────────────────────
+//
+// `phien.sh vai dev-ddrive … --ep` mở làn KHÁC; `acc-mo-vai.sh` khai `huba ke-nhiem --tty pts/8`
+// cho MỌI lần mở pane ⇒ sổ ghi `review → pts/8`. Phiên review phải SỐNG.
+
+use huba::pipeline::{cung_cay_lan, ke_nhiem_bo_cuoc_vi_cay_lan, CungCayLan, KE_NHIEM_CHO_RO_SEC};
+
+#[test]
+fn khac_lan_la_dong_nghiep_khong_phai_ke_nhiem() {
+    // Ca thật: dwork/review (cũ) vs dwork/ddrive (mới — cùng cây `dwork`, KHÁC làn).
+    let p = cung_cay_lan("review", "dwork", "ddrive", "dwork");
+    assert!(
+        matches!(&p, CungCayLan::Khac(w) if w.contains("làn")),
+        "phải là Khác làn, nhận: {p:?}"
+    );
+    let why = ke_nhiem_bo_cuoc_vi_cay_lan(&p, 0).expect("Khác làn ⇒ bỏ cuộc NGAY, không chờ");
+    assert!(why.contains("ddrive") && why.contains("review"), "{why}");
+
+    // Cùng làn ⇒ Cung (kế nhiệm thật).
+    assert_eq!(
+        cung_cay_lan("review", "dwork", "review", "dwork"),
+        CungCayLan::Cung
+    );
+    // Khác cây ⇒ Khác (khi hai làn rỗng/không khai).
+    assert!(matches!(
+        cung_cay_lan("", "dwork", "", "sbtc"),
+        CungCayLan::Khac(w) if w.contains("cây")
+    ));
+}
+
+#[test]
+fn khong_khai_lan_la_chua_ro_khong_phai_khac() {
+    // Luật 11b: thiếu dữ liệu ≠ «khác». Chờ tới trần rồi mới thôi (và KHÔNG đóng phiên cũ).
+    let p = cung_cay_lan("review", "dwork", "", "");
+    assert!(matches!(&p, CungCayLan::ChuaRo(_)), "{p:?}");
+    assert_eq!(ke_nhiem_bo_cuoc_vi_cay_lan(&p, 0), None);
+    assert!(ke_nhiem_bo_cuoc_vi_cay_lan(&p, KE_NHIEM_CHO_RO_SEC - 1).is_none());
+    assert!(ke_nhiem_bo_cuoc_vi_cay_lan(&p, KE_NHIEM_CHO_RO_SEC).is_some());
+    // Cả hai bên đều chưa khai gì ⇒ không có bằng chứng khác ⇒ giữ cách cũ (Cung).
+    assert_eq!(cung_cay_lan("", "", "", ""), CungCayLan::Cung);
+    // Viết khác dạng (hoa/thừa khoảng) vẫn là cùng một làn.
+    assert_eq!(
+        cung_cay_lan(" review ", "dwork", "REVIEW", "Dwork"),
+        CungCayLan::Cung
+    );
+}

@@ -6839,6 +6839,60 @@ pub const KE_NHIEM_CU_RANH_SEC: i64 = 180;
 /// Phiên cũ bận suốt chừng này sau khi kế nhiệm đã lên ⟹ thôi chờ, nói ra.
 pub const KE_NHIEM_CHO_RANH_SEC: i64 = 24 * 3600;
 
+/// Phiên mới ở tty kia có CÙNG CÂY/LÀN với phiên cũ không — chỉ khi ấy mới là kế nhiệm.
+///
+/// 🔴 [dwork/review] 15/12 05:17Z: `phien.sh vai dev-ddrive … --ep` mở một LÀN KHÁC
+/// (`dwork/dev-ddrive`), `acc-mo-vai.sh` khai `huba ke-nhiem --tty pts/8` cho MỌI lần mở
+/// pane ⇒ sổ ghi `review → pts/8` và huba chuẩn bị đóng phiên review (Quang chỉ giao
+/// tiếp qua review). Kế nhiệm thật là phiên CÙNG làn (`review → review`); khác làn là
+/// đồng nghiệp, không phải người thay. Đã gỡ mục sổ bằng tay lúc 22:20Z (sổ về `{}`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CungCayLan {
+    Cung,
+    /// Chắc chắn khác — kèm lý do để nói cho người đọc.
+    Khac(String),
+    /// Chưa đo được một bên — chưa phải bằng chứng "khác" (luật 11b).
+    ChuaRo(String),
+}
+
+/// THUẦN: so làn trước, rồi tới cây. So bằng chuỗi đã chuẩn hoá (trim + thường).
+pub fn cung_cay_lan(
+    cu_lane: &str,
+    cu_folder: &str,
+    moi_lane: &str,
+    moi_folder: &str,
+) -> CungCayLan {
+    let c = |s: &str| s.trim().to_lowercase();
+    let (cl, cf, ml, mf) = (c(cu_lane), c(cu_folder), c(moi_lane), c(moi_folder));
+    if !cl.is_empty() && !ml.is_empty() && cl != ml {
+        return CungCayLan::Khac(format!("khác làn ({cl} ≠ {ml})"));
+    }
+    if !cf.is_empty() && !mf.is_empty() && cf != mf {
+        return CungCayLan::Khac(format!("khác cây ({cf} ≠ {mf})"));
+    }
+    if !cl.is_empty() && ml.is_empty() {
+        return CungCayLan::ChuaRo("phiên mới chưa khai làn/cây".into());
+    }
+    if !cf.is_empty() && mf.is_empty() && ml.is_empty() {
+        return CungCayLan::ChuaRo("phiên mới chưa khai làn/cây".into());
+    }
+    CungCayLan::Cung
+}
+
+/// Bao lâu mà phiên mới vẫn chưa khai được làn/cây thì thôi chờ (không đóng phiên cũ).
+pub const KE_NHIEM_CHO_RO_SEC: i64 = 600;
+
+/// Có phải THÔI chờ và KHÔNG đóng phiên cũ vì cây/làn không khớp không (kèm lý do).
+pub fn ke_nhiem_bo_cuoc_vi_cay_lan(phan: &CungCayLan, tuoi: i64) -> Option<String> {
+    match phan {
+        CungCayLan::Khac(why) => Some(format!("phiên mới {why} — không phải kế nhiệm")),
+        CungCayLan::ChuaRo(why) if tuoi >= KE_NHIEM_CHO_RO_SEC => Some(format!(
+            "{why} sau {KE_NHIEM_CHO_RO_SEC} s — không xác nhận được là kế nhiệm"
+        )),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct KeNhiem {
     /// tty của cửa sổ phiên MỚI (`ttys021`, đã bỏ `/dev/`).
@@ -6987,6 +7041,26 @@ pub fn ke_nhiem_tick(db: &Db, cfg: &Config, live: &crate::sessions::SessionsSnap
                 }
             }
         };
+        // Chỉ ông KẾ NHIỆM thật (cùng cây/làn) mới được giao đóng phiên cũ — xem `cung_cay_lan`.
+        if let (Some(c), Some(m)) = (cu, ke) {
+            let phan = cung_cay_lan(&c.lane, &c.folder, &m.lane, &m.folder);
+            if let Some(why) = ke_nhiem_bo_cuoc_vi_cay_lan(&phan, now - k.t) {
+                moi.remove(cu_id);
+                logging::warn(
+                    "ke_nhiem_khac_cay_lan",
+                    json!({ "session": cu_id, "tty_moi": k.y,
+                            "cu": { "lane": c.lane, "folder": c.folder },
+                            "moi": { "session": m.session_id, "lane": m.lane, "folder": m.folder },
+                            "why": why, "effect": "KHÔNG đóng phiên cũ" }),
+                );
+                noi(&format!(
+                    "⚠ {} — huba KHÔNG đóng phiên cũ (không phải kế nhiệm). Xem /session; muốn đóng thì /close {}.",
+                    k.n,
+                    short_id(cu_id)
+                ));
+                continue;
+            }
+        }
         match ke_nhiem_buoc(now - k.t, cu.is_some(), ke.is_some(), cu_ranh) {
             KeNhiemBuoc::Cho => {}
             KeNhiemBuoc::CuDaTat => {

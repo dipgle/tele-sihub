@@ -684,6 +684,30 @@ fn cmd_ke_nhiem(db: &Db, cfg: &Config, tty: &str) -> i32 {
         eprintln!("⚠ tty mới trùng tty của chính phiên cũ ({tty}) — không khai");
         return 1;
     }
+    // Chỉ khai khi phiên mới CÙNG CÂY/LÀN với phiên cũ. Phiên mới chưa hiện trong ảnh chụp
+    // thì để `ke_nhiem_tick` tự so lúc nó lên (và tự bỏ cuộc nếu khác — xem `cung_cay_lan`).
+    let ten_cu = huba::sessions::shown(cu);
+    if let Some(m) = snap
+        .sessions
+        .iter()
+        .find(|s| s.tty.trim_start_matches("/dev/") == tty && s.session_id != cu.session_id)
+    {
+        if let huba::pipeline::CungCayLan::Khac(why) =
+            huba::pipeline::cung_cay_lan(&cu.lane, &cu.folder, &m.lane, &m.folder)
+        {
+            logging::warn(
+                "ke_nhiem_khac_cay_lan",
+                serde_json::json!({ "session": cu.session_id, "tty_moi": tty,
+                        "cu": { "lane": cu.lane, "folder": cu.folder },
+                        "moi": { "session": m.session_id, "lane": m.lane, "folder": m.folder },
+                        "why": why, "effect": "KHÔNG khai kế nhiệm" }),
+            );
+            eprintln!(
+                "⚠ phiên mới ở {tty} {why} so với {ten_cu} — KHÔNG khai kế nhiệm (không đóng {ten_cu})"
+            );
+            return 1;
+        }
+    }
     let lock = std::fs::read_to_string(cfg.hub_home.join("data").join("hubd.lock")).ok();
     if let Err(vi_sao) = huba::pipeline::hubd_doc_so(lock.as_deref(), |pid| {
         huba::exec::run(
@@ -704,15 +728,14 @@ fn cmd_ke_nhiem(db: &Db, cfg: &Config, tty: &str) -> i32 {
         return 2;
     }
     let now = chrono::Utc::now().timestamp();
-    let ten = huba::sessions::shown(cu);
-    match huba::pipeline::ghi_ke_nhiem(db, &cu.session_id, tty, &ten, now) {
+    match huba::pipeline::ghi_ke_nhiem(db, &cu.session_id, tty, &ten_cu, now) {
         Ok(()) => {
             logging::info(
                 "ke_nhiem_khai",
                 serde_json::json!({ "session": cu.session_id, "tty_moi": tty }),
             );
             println!(
-                "✓ huba sẽ đóng {ten} khi phiên mới ở {tty} đã chạy và {ten} rảnh ≥ {} phút",
+                "✓ huba sẽ đóng {ten_cu} khi phiên mới ở {tty} đã chạy và {ten_cu} rảnh ≥ {} phút",
                 huba::pipeline::KE_NHIEM_CU_RANH_SEC / 60
             );
             0
