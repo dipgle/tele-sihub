@@ -8001,13 +8001,17 @@ pub fn snapshot(cfg: &Config) -> SessionsSnapshot {
                     // nên Telegram, `huba sessions` và portal nói cùng một câu.
                     row.doing = doing_lenh_dang_chay(&p.command, p.elapsed_sec);
                 } else {
+                    // Lượt đã khép mà con còn chạy ⟹ LỆNH NỀN — đúng nghĩa `bg_shell` của
+                    // hàng Claude («chờ bạn · lệnh nền còn chạy»). Trước 15/12 chỉ log rồi bỏ
+                    // (129 dòng) ⟹ danh sách hiện 💤 trong khi QG/canh nền vẫn đang chạy.
+                    row.bg_shell = true;
                     crate::logging::info(
                         "opencode_tool_song_sau_luot",
                         json!({ "session": row.session_id, "pid": row.pid,
                                 "tool_pid": tool_pid,
                                 "cmd": crate::exec::truncate(&p.command, 120),
                                 "elapsed_sec": p.elapsed_sec, "idle_ms": idle_ms,
-                                "why": "con sinh TRƯỚC mốc idle gần nhất ⟹ rác của lượt cũ (canh nền), không phải đang chạy việc" }),
+                                "why": "con sinh TRƯỚC mốc idle gần nhất ⟹ lệnh NỀN của lượt cũ (canh nền) — bg_shell, không phải đang chạy việc" }),
                     );
                 }
             } else if procs.running_shell(row.pid) && !row.working {

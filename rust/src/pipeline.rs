@@ -6141,7 +6141,11 @@ pub fn session_list_text(
         .map(|s| permission_label(s))
         .filter(|m| !m.is_empty())
         .collect();
-    let one_mode = (modes.len() == 1).then(|| *modes.iter().next().unwrap());
+    // «đều <chế độ>» chỉ khi MỌI hàng khai cùng một chế độ. Hàng không khai (opencode
+    // không có chế độ quyền kiểu Claude) mà bị bỏ khỏi phép đếm thì dòng đầu nói «đều tự
+    // duyệt» về cả phiên opencode — sai (15/12).
+    let ai_cung_khai = shown_rows.iter().all(|s| !permission_label(s).is_empty());
+    let one_mode = (modes.len() == 1 && ai_cung_khai).then(|| *modes.iter().next().unwrap());
     // 🔴 "ĐANG SỐNG" TRẢ LỜI MỘT CÂU KHÔNG AI HỎI — Hà 2026-09-06, ảnh danh sách
     // `2 phiên đang sống · đều tự duyệt`, bấm vào cả hai và không làm được gì:
     // *"Ghi là phiên đang sống nhưng lại chỉ là lịch sử, thật buồn cười, tôi có
