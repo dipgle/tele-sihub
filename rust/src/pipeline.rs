@@ -3578,6 +3578,18 @@ impl OSau {
 /// 🔴 `keys::input_box_text` trả `None` cho CẢ "ô trống" LẪN "màn không có ô
 /// nào" — hỏi `keys::box_start` trước thì hai ca ấy mới tách ra được.
 pub fn o_sau_cu_bam(sent_text: &str, screen: &str) -> OSau {
+    // opencode vẽ ô KHÁC Claude (viền đáy `╹▀`, dòng agent·model) — `box_start` không
+    // thấy nó và mọi cú gỡ kẹt opencode sẽ rơi vào «không có ô» ⟹ không bao giờ
+    // kết luận được «đã gửi». Mỏ neo của opencode đặc trưng, nên hỏi nó TRƯỚC.
+    if let Some(o) = crate::keys::opencode_input_text(screen) {
+        return if o.trim().is_empty() {
+            OSau::Trong
+        } else if o.trim() == sent_text.trim() {
+            OSau::VanChuAy
+        } else {
+            OSau::ChuKhac
+        };
+    }
     if crate::keys::box_start(screen).is_none() {
         return OSau::KhongCoO;
     }
@@ -9169,7 +9181,8 @@ fn cau_khop_o_nhap(chu: &str, o_nhap: &str) -> bool {
     if o.is_empty() {
         return false;
     }
-    let nhan_dan = o_nhap.contains("[Pasted text");
+    // Claude: `[Pasted text #1 +5 lines]` · opencode: `[Pasted ~5 lines]` (màn 23/11).
+    let nhan_dan = o_nhap.contains("[Pasted text") || o_nhap.contains("[Pasted ~");
     let n = o.chars().count();
     let dau: String = o.chars().take(16).collect();
     let duoi: String = o.chars().skip(n.saturating_sub(16)).collect();

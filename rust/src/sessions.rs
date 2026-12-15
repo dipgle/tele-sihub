@@ -7957,10 +7957,16 @@ pub fn snapshot(cfg: &Config) -> SessionsSnapshot {
             // đã nhận chân hộp `question` của opencode, đo 23/11). `asking` từ kho chỉ
             // phủ `TAIL_SESSIONS` phiên mới nhất và không thấy hộp nào chưa ghi vào
             // kho; màn là bản bù, như ca 30/08 của Claude (15/12, ma trận ngang hàng).
-            row.screen_choices = crate::keys::alive_tab(&tabs, &tty)
-                .and_then(|t| t.screen.as_deref())
+            let man_oc = crate::keys::alive_tab(&tabs, &tty).and_then(|t| t.screen.as_deref());
+            row.screen_choices = man_oc
                 .map(|m| crate::keys::parse_choices(m).len())
                 .unwrap_or(0);
+            // Chữ đứng trong ô nhập — nguồn của `auto_unstick_box` (Hà 15/12: «bật tự gỡ
+            // kẹt ô nhập cho opencode giống Claude»). Ô rỗng ⟹ `None`, cùng nghĩa với
+            // `keys::input_box_text` của hàng Claude.
+            row.box_text = man_oc
+                .and_then(crate::keys::opencode_input_text)
+                .filter(|t| !t.trim().is_empty());
             // pid của TUI: `running_shell` cần một gốc để đọc cây tiến trình —
             // pid 0 làm mọi phiên opencode trông như "đứng chờ" (đo 07/12:
             // phiên tfl5/mobile chạy cổng 17 phút mà đỉnh buồng đọc 💤).

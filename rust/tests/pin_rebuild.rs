@@ -145,12 +145,15 @@ fn the_background_rebuild_has_a_floor_and_backs_off_on_failure() {
 #[test]
 fn the_pin_book_keeps_the_send_time_across_edits() {
     let (_dir, db) = db();
+    // Kẹp mốc giữa TRƯỚC và SAU cú gọi — không dùng dung sai ±5 s: gate chạy 279 bài
+    // song song, máy tải nặng làm khoảng ấy lên 6 s (gate-1512e, 15/12) ⟹ đỏ oan.
+    let truoc = chrono::Utc::now().timestamp();
     pin_book(&db, 900, "👁 [huba] (acc3)");
     let d = pinned_sent_at(&db).expect("tin vừa gửi phải có mốc gửi");
-    let now = chrono::Utc::now().timestamp();
+    let sau = chrono::Utc::now().timestamp();
     assert!(
-        (now - d).abs() <= 5,
-        "mốc gửi phải là BÂY GIỜ, được {d} (now {now})"
+        (truoc..=sau).contains(&d),
+        "mốc gửi phải là BÂY GIỜ, được {d} (trước {truoc}, sau {sau})"
     );
 
     // Sổ giả mốc cũ rồi SỬA chữ của CÙNG tin ⟹ mốc giữ nguyên.
