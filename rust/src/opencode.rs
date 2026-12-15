@@ -82,6 +82,10 @@ pub struct OcSession {
     /// Công cụ ĐANG chạy trong lượt assistant mới nhất (`state.status` running/pending).
     #[serde(skip)]
     pub running_tool: Option<String>,
+    /// Số phiên CON (`session_v2.parent_id` = phiên này) đang bận — tác tử con của
+    /// opencode chạy thành phiên riêng; nguồn `LiveSession::pending_subagents`.
+    #[serde(skip)]
+    pub subagents_busy: usize,
 }
 
 /// Lỗi opencode ghi vào lượt assistant (`data.error`). Đo 15/12 trên kho thật:
@@ -793,10 +797,11 @@ fn fill_state_v2(
         return Ok(forks);
     }
     let sql = format!(
-        "SELECT id, {}, {}, {} FROM session_v2",
+        "SELECT id, {}, {}, {}, {} FROM session_v2",
         col("agent"),
         col("time_busy"),
-        col("time_idle")
+        col("time_idle"),
+        col("parent_id")
     );
     let mut stmt = conn
         .prepare(&sql)
@@ -808,19 +813,27 @@ fn fill_state_v2(
                 r.get::<_, Option<String>>(1)?,
                 r.get::<_, Option<i64>>(2)?,
                 r.get::<_, Option<i64>>(3)?,
+                r.get::<_, Option<String>>(4)?,
             ))
         })
         .map_err(|e| format!("truy vấn trạng thái session_v2: {e}"))?;
     // (bận?, mốc rảnh, mốc bận)
     type TrangThai = (Option<bool>, Option<i64>, Option<i64>);
     let mut state: BTreeMap<String, TrangThai> = BTreeMap::new();
+    // Phiên CON đang bận, đếm theo phiên mẹ — tác tử con của opencode là một phiên
+    // riêng (`parent_id`), bị lọc khỏi danh sách nhưng phải hiện thành «N subagent».
+    let mut con_ban: BTreeMap<String, usize> = BTreeMap::new();
     for row in rows {
-        let (id, agent, busy_at, idle_at) =
+        let (id, agent, busy_at, idle_at, parent) =
             row.map_err(|e| format!("đọc trạng thái session_v2: {e}"))?;
         if agent.as_deref() == Some("huba-fork") {
             forks.insert(id.clone());
         }
-        state.insert(id, (busy_state(busy_at, idle_at), idle_at, busy_at));
+        let ban = busy_state(busy_at, idle_at);
+        if let (Some(me), Some(true)) = (parent, ban) {
+            *con_ban.entry(me).or_default() += 1;
+        }
+        state.insert(id, (ban, idle_at, busy_at));
     }
     for s in sessions.iter_mut() {
         if let Some((b, idle, busy)) = state.get(&s.id) {
@@ -828,6 +841,7 @@ fn fill_state_v2(
             s.idle_ms = *idle;
             s.busy_ms = *busy;
         }
+        s.subagents_busy = con_ban.get(&s.id).copied().unwrap_or(0);
     }
     Ok(forks)
 }
@@ -1547,6 +1561,7 @@ fn query_sessions(
                 busy_ms: None,
                 last_error: None,
                 running_tool: None,
+                subagents_busy: 0,
             })
         })
         .map_err(|e| format!("truy vấn {} ({table}): {e}", path.display()))?;

@@ -7232,6 +7232,7 @@ fn opencode_live_session(
         limit_left_min: loi.left_min,
         activity,
         status_at_ms,
+        pending_subagents: s.subagents_busy,
         ..Default::default()
     }
 }
