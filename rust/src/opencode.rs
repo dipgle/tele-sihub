@@ -317,9 +317,21 @@ pub fn dich_ban_ghi(out: &mut String, kind: &str, data: &str, cwd: Option<&str>)
         out.push_str(&v.to_string());
         out.push('\n');
     };
+    // Mốc ISO như `.jsonl` của Claude (`timestamp`) — `last_prose_at` đọc nó làm tuổi
+    // của lời cuối. `time.created` (ms) có ở cả hai vai trên kho thật.
+    let moc = |data: &str| -> Option<String> {
+        let v = serde_json::from_str::<Value>(data).ok()?;
+        let ms = v.pointer("/time/created").and_then(Value::as_i64)?;
+        chrono::DateTime::from_timestamp_millis(ms).map(|d| d.to_rfc3339())
+    };
     if kind == "user" {
         if let Some(t) = chu_luot_user(data) {
-            day(serde_json::json!({ "type": "user", "message": { "content": t } }));
+            let mut rec =
+                serde_json::json!({ "type": "user", "message": { "role": "user", "content": t } });
+            if let Some(m) = moc(data) {
+                rec["timestamp"] = Value::String(m);
+            }
+            day(rec);
         }
         return;
     }
@@ -329,6 +341,7 @@ pub fn dich_ban_ghi(out: &mut String, kind: &str, data: &str, cwd: Option<&str>)
     let Ok(v) = serde_json::from_str::<Value>(data) else {
         return;
     };
+    let tuoi = moc(data);
     let Some(items) = v.get("content").and_then(Value::as_array) else {
         return;
     };
@@ -374,7 +387,12 @@ pub fn dich_ban_ghi(out: &mut String, kind: &str, data: &str, cwd: Option<&str>)
         }
     }
     if !blocks.is_empty() {
-        let mut rec = serde_json::json!({ "type": "assistant", "message": { "content": blocks } });
+        let mut rec = serde_json::json!({
+            "type": "assistant", "message": { "role": "assistant", "content": blocks }
+        });
+        if let Some(m) = &tuoi {
+            rec["timestamp"] = Value::String(m.clone());
+        }
         if let Some(c) = cwd {
             rec["cwd"] = Value::String(c.to_string());
         }

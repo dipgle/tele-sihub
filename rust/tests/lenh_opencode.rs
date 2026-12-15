@@ -146,6 +146,8 @@ fn do_tren_kho_that() {
         .expect("đọc kho");
     let cmds = commands_in_last_turn(&tail, 5);
     println!("BAN_GHI={} NUT={}", tail.lines().count(), cmds.len());
+    let loi = huba::sessions::last_prose_at(&tail, 300);
+    println!("LOI_CUOI={loi:?}");
     for c in &cmds {
         println!(
             "NUT cwd={} | {}",
@@ -179,5 +181,30 @@ fn luot_noi_opencode_vao_stream() {
         noi.iter()
             .any(|(r, t)| r == "assistant" && t.contains("Đẩy nhánh main")),
         "thiếu lượt phiên: {noi:?}"
+    );
+}
+
+/// «vừa xong» của phiên opencode lấy tóm ý từ `last_prose_at` qua bộ dịch — phải ra ĐÚNG lời cuối của
+/// lượt cuối, kèm mốc ISO (`timestamp` dịch từ `time.created`). Trước 15/12 `last_say` chỉ biết `.jsonl`.
+#[test]
+fn loi_cuoi_opencode_co_moc() {
+    let a1 = serde_json::json!({"time":{"created":1_797_000_000_000_i64},
+        "content":[{"type":"text","text":"Lời lượt trước."}]})
+    .to_string();
+    let a2 = serde_json::json!({"time":{"created":1_797_000_060_000_i64},
+        "content":[{"type":"reasoning","text":"nghĩ"},{"type":"text","text":"Đã đẩy xong, 278/278 xanh."}]})
+    .to_string();
+    let tail = dich(&[
+        ("user", luot_user("làm A")),
+        ("assistant", a1),
+        ("user", luot_user("làm B")),
+        ("assistant", a2),
+    ]);
+    let (said, at) = huba::sessions::last_prose_at(&tail, 400).expect("có lời cuối");
+    assert!(said.contains("278/278"), "lời cuối sai: {said}");
+    assert!(!said.contains("lượt trước"), "lẫn lượt trước: {said}");
+    assert!(
+        at.as_deref() == Some("2026-12-11T14:41:00+00:00"),
+        "mốc: {at:?}"
     );
 }

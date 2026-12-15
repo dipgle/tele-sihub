@@ -2464,6 +2464,12 @@ impl TranscriptTail {
 /// đúng trạng thái lúc nó chết — thứ sổ `watch` (chụp mỗi ~2 phút) không có.
 /// `None` khi không tìm thấy / không đọc được nhật ký; chỗ gọi giữ câu cũ.
 pub fn turn_open_at_death(cfg: &Config, session_id: &str) -> Option<bool> {
+    // opencode: kho tự khai lượt còn mở (`session_v2.time_busy` > `time_idle`) — tiến
+    // trình đã chết mà kho còn «bận» ⟹ chết GIỮA lượt. Trước 15/12 nhánh này rơi vào
+    // `find_transcript_any` = None ⟹ `session_end_turn_unknown`.
+    if is_opencode_session_id(session_id) {
+        return opencode_turn_open(cfg, session_id);
+    }
     let path = find_transcript_any(cfg, session_id)?;
     let tail = match read_tail(&path) {
         Ok(t) => t,
@@ -4533,6 +4539,12 @@ pub fn said_missing_head(said: &str, screen: &str) -> Option<String> {
 /// vòng, vì ảnh chụp đi lên mạng 10 giây một lần còn thứ này chỉ cần đúng lúc
 /// huba sắp mở miệng.
 pub fn last_say(cfg: &Config, session: &LiveSession, max_chars: usize) -> Option<String> {
+    // opencode: lời cuối đọc từ kho qua cùng bộ dịch — thiếu nó thì «vừa xong» của
+    // phiên opencode chỉ còn `last_text` thô, không có tóm ý (15/12).
+    if is_opencode_session_id(&session.session_id) {
+        let tail = opencode_turns(cfg, &session.session_id, crate::opencode::TURN_ROWS)?;
+        return last_prose(&tail, max_chars);
+    }
     let path = locate_transcript(cfg, &session.cwd, &session.session_id)?;
     let tail = read_tail(&path).ok()?;
     last_prose(&tail, max_chars)
@@ -4565,6 +4577,10 @@ pub fn last_say_at_by_id(
 ) -> Option<(String, Option<String>)> {
     if session_id.is_empty() || is_shell_id(session_id) {
         return None;
+    }
+    if is_opencode_session_id(session_id) {
+        let tail = opencode_turns(cfg, session_id, crate::opencode::TURN_ROWS)?;
+        return last_prose_at(&tail, max_chars);
     }
     let path = find_transcript_any(cfg, session_id)?;
     last_prose_of_file_at(&path, max_chars)
@@ -4990,6 +5006,31 @@ fn opencode_turns(cfg: &Config, session_id: &str, rows: usize) -> Option<String>
         "cmd_source_no_opencode_rows",
         json!({ "session": session_id, "err": loi }),
     );
+    None
+}
+
+/// Lượt của phiên opencode còn MỞ không — hỏi kho của từng tài khoản opencode
+/// ([`crate::opencode::session_busy`]); kho đầu tiên khai được (`Some`) thắng. Không
+/// kho nào khai ⟹ `None` (không biết — chỗ gọi đã có câu cho ca ấy). Lỗi đọc kho LOG.
+fn opencode_turn_open(cfg: &Config, session_id: &str) -> Option<bool> {
+    for acc in cfg
+        .claude_accounts_or_ambient()
+        .into_iter()
+        .filter(|a| a.is_opencode())
+    {
+        let db = crate::opencode::db_path(&acc);
+        if !db.is_file() {
+            continue;
+        }
+        match crate::opencode::session_busy(&db, session_id) {
+            Ok(Some(b)) => return Some(b),
+            Ok(None) => {}
+            Err(e) => logging::warn(
+                "turn_open_at_death_unreadable",
+                json!({ "session": session_id, "account": acc.name, "err": e }),
+            ),
+        }
+    }
     None
 }
 
