@@ -4121,6 +4121,106 @@ pub fn settle_limit_at(
     }
 }
 
+/// Lỗi của lượt assistant opencode cuối ([`crate::opencode::OcLoi`]) ⟹ bốn trường
+/// lỗi/hạn mức của [`LiveSession`] — CÙNG hình dạng [`settle_limit_at`] trả cho
+/// phiên Claude, nên ❌/🚫, `Change::Failed`/`Change::Limited`, gợi ý `/handover -a`
+/// đi chung một đường. THUẦN.
+///
+/// - `aborted` = chủ máy bấm Esc ⟹ KHÔNG phải lỗi (Claude cũng không coi
+///   `[Request interrupted by user]` là lỗi).
+/// - `provider.*limit*` · `provider.quota` ⟹ HẾT HẠN MỨC: không tự chạy lại được.
+///   Có «resets in …» ⟹ `left_min` = phần còn lại tính từ lúc chặn; không có (hết
+///   lượt miễn phí, hết số dư) ⟹ `left_min = None`, `read_reset` đọc là `Unknown` =
+///   còn chặn — đúng: chỉ nạp tiền / đổi model mới gỡ.
+/// - mọi lỗi khác ⟹ `error`.
+pub fn opencode_loi_vao_phien(loi: Option<&crate::opencode::OcLoi>, now_ms: i64) -> LimitSettled {
+    let rong = LimitSettled {
+        error: None,
+        limited: None,
+        window: crate::keys::LimitWindow::default(),
+        left_min: None,
+    };
+    let Some(l) = loi else {
+        return rong;
+    };
+    if l.kind == "aborted" {
+        return rong;
+    }
+    let han_muc =
+        (l.kind.starts_with("provider.") && l.kind.contains("limit")) || l.kind == "provider.quota";
+    if !han_muc {
+        let chu = if l.message.trim().is_empty() {
+            format!("opencode: {}", l.kind)
+        } else {
+            format!("opencode: {}", l.message.trim())
+        };
+        return LimitSettled {
+            error: Some(truncate(&chu, 200)),
+            ..rong
+        };
+    }
+    let left_min = match (l.resets_in_min, l.at_ms) {
+        (Some(m), Some(luc)) => Some(m - (now_ms - luc).div_euclid(60_000)),
+        _ => None,
+    };
+    // Có đồng hồ và đã tới/qua mốc mở lại ⟹ hết chặn (kho thật acc8 15/12: lượt chặn
+    // `monthly` cũ 8,5 ngày, `left_min` -12298 — giữ 🚫 là nói sai về một phiên gõ vào là chạy).
+    if left_min.is_some_and(|m| m <= 0) {
+        return rong;
+    }
+    let cua = l.window.as_deref().unwrap_or_default();
+    let khi = match (l.kind.as_str(), l.resets_in_min) {
+        (_, Some(m)) => format!(
+            "opencode {} — mở lại sau {}h{:02}m tính từ lúc chặn",
+            if cua.is_empty() { "hạn mức" } else { cua },
+            m / 60,
+            m % 60
+        ),
+        ("provider.quota", None) => "opencode hết số dư — nạp thêm hoặc đổi model".to_string(),
+        ("provider.free-limit", None) => {
+            "opencode hết lượt miễn phí — nối nhà cung cấp hoặc đổi model".to_string()
+        }
+        (k, None) => format!("opencode {k}"),
+    };
+    LimitSettled {
+        error: None,
+        limited: Some(khi),
+        // Cửa 5 giờ chỉ là `rolling`; mọi cửa khác dài hơn (trần 360 phút không áp).
+        window: if cua == "rolling" {
+            crate::keys::LimitWindow::Session
+        } else {
+            crate::keys::LimitWindow::Longer
+        },
+        left_min,
+    }
+}
+
+/// Dòng tiến độ của hàng opencode ĐANG BẬN — cùng hình dạng `Brewing… 10m43s` của
+/// [`crate::keys::Activity::label`]. Động từ = công cụ đang chạy, không có thì
+/// `Đang làm`; đồng hồ đo từ `time_busy`. Màn opencode không vẽ đồng hồ (chỉ
+/// `■■■⬝⬝⬝ esc interrupt`), nên kho là nguồn duy nhất. THUẦN.
+pub fn opencode_activity(
+    busy: Option<bool>,
+    busy_ms: Option<i64>,
+    tool: Option<&str>,
+    now_ms: i64,
+) -> Option<String> {
+    if busy != Some(true) {
+        return None;
+    }
+    let tu = busy_ms?;
+    let verb = tool
+        .map(|t| t.to_string())
+        .unwrap_or_else(|| "Đang làm".to_string());
+    Some(
+        crate::keys::Activity {
+            verb,
+            elapsed_sec: ((now_ms - tu).max(0) / 1000) as u64,
+        }
+        .label(),
+    )
+}
+
 /// `screen_choices == 0` — cửa `skip_serializing_if` của [`LiveSession`], để một
 /// phiên không có hộp chọn nào không phải mang thêm một trường rỗng trong JSON.
 fn is_zero(n: &usize) -> bool {
@@ -4841,7 +4941,7 @@ pub fn commands_of(cfg: &Config, session_id: &str, max: usize) -> Vec<Cmd> {
     // Trước 15/12 nhánh này rơi thẳng xuống `cmd_source_no_transcript`: 1669/1980
     // dòng log là phiên `ses_…`, tức phiên opencode KHÔNG BAO GIỜ có nút lệnh.
     if is_opencode_session_id(session_id) {
-        if let Some(tail) = opencode_turns_for_commands(cfg, session_id) {
+        if let Some(tail) = opencode_turns(cfg, session_id, crate::opencode::TURN_ROWS) {
             return commands_in_last_turn(&tail, max);
         }
     }
@@ -4869,7 +4969,7 @@ pub fn commands_of(cfg: &Config, session_id: &str, max: usize) -> Vec<Cmd> {
 /// kho nào có bản ghi của phiên thì lấy kho ấy. `None` = không kho nào có (log
 /// `cmd_source_no_opencode_rows` kèm lỗi đọc từng kho — "0 nút" không được đọc lên như
 /// "phiên chưa nói gì" khi thật ra huba không đọc được kho).
-fn opencode_turns_for_commands(cfg: &Config, session_id: &str) -> Option<String> {
+fn opencode_turns(cfg: &Config, session_id: &str, rows: usize) -> Option<String> {
     let mut loi: Vec<String> = Vec::new();
     for acc in cfg
         .claude_accounts_or_ambient()
@@ -4880,8 +4980,7 @@ fn opencode_turns_for_commands(cfg: &Config, session_id: &str) -> Option<String>
         if !db.is_file() {
             continue;
         }
-        match crate::opencode::last_turns_claude_shape(&db, session_id, crate::opencode::TURN_ROWS)
-        {
+        match crate::opencode::last_turns_claude_shape(&db, session_id, rows) {
             Ok(t) if !t.is_empty() => return Some(t),
             Ok(_) => {}
             Err(e) => loi.push(format!("{}: {e}", acc.name)),
@@ -7035,6 +7134,14 @@ fn opencode_live_session(
         }
     }
     let lane = lane_for_session(&s.id, &s.tail, &ws, head);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let loi = opencode_loi_vao_phien(s.last_error.as_ref(), now_ms);
+    let activity = opencode_activity(s.busy, s.busy_ms, s.running_tool.as_deref(), now_ms);
+    let status_at_ms = if s.busy == Some(true) {
+        s.busy_ms.unwrap_or(0)
+    } else {
+        s.idle_ms.unwrap_or(0)
+    };
     let identity_note = history_error.into_inner().map(|err| {
         format!(
             "opencode: chưa đọc được tên module từ lịch sử: {}",
@@ -7078,6 +7185,12 @@ fn opencode_live_session(
         } else {
             Some("opencode: chưa có lượt assistant nào đọc được trong kho phiên".into())
         },
+        error: loi.error,
+        limited: loi.limited,
+        limit_window: loi.window,
+        limit_left_min: loi.left_min,
+        activity,
+        status_at_ms,
         ..Default::default()
     }
 }
@@ -8268,6 +8381,21 @@ pub fn stream(cfg: &Config, session_id: &str, cwd: &str, limit: usize) -> Sessio
         session_id: session_id.to_string(),
         ..Default::default()
     };
+    // opencode: sổ là kho SQLite — dựng cùng hình dạng `.jsonl` rồi đi CHUNG
+    // `parse_stream`. Đây cũng là nguồn của `handover_from_journal`: thiếu nó thì
+    // `/handover -a` cho một phiên opencode hết hạn mức (fork trên chính tài khoản
+    // bị chặn chết trước) trả «nhật ký không có lượt nói nào» (15/12).
+    if is_opencode_session_id(session_id) {
+        if let Some(tail) = opencode_turns(cfg, session_id, limit.saturating_mul(3)) {
+            let parsed = parse_stream(&tail, limit);
+            out.events = parsed.events;
+            out.older_hidden = parsed.older_hidden;
+            if out.events.is_empty() {
+                out.note = Some("chưa có lượt hội thoại nào đọc được".into());
+            }
+            return out;
+        }
+    }
     let Some(path) = locate_transcript(cfg, cwd, session_id) else {
         out.note = Some("chưa có nhật ký phiên".into());
         return out;

@@ -71,6 +71,34 @@ pub struct OcSession {
     /// `--prompt` mà không có `--session` ([`lien_ket_thieu`]).
     #[serde(skip)]
     pub first_prompt: Option<String>,
+    /// Mốc `time_busy` (ms) — lúc lượt hiện tại BẮT ĐẦU; nguồn `status_at_ms` và đồng
+    /// hồ của dòng tiến độ (`LiveSession::activity`). Xem [`fill_state_v2`].
+    #[serde(skip)]
+    pub busy_ms: Option<i64>,
+    /// LỖI của lượt assistant MỚI NHẤT (`data.error`) — hết hạn mức · hết số dư · lỗi
+    /// nhà cung cấp. `None` khi lượt cuối không lỗi. Xem [`doc_luot_assistant_cuoi`].
+    #[serde(skip)]
+    pub last_error: Option<OcLoi>,
+    /// Công cụ ĐANG chạy trong lượt assistant mới nhất (`state.status` running/pending).
+    #[serde(skip)]
+    pub running_tool: Option<String>,
+}
+
+/// Lỗi opencode ghi vào lượt assistant (`data.error`). Đo 15/12 trên kho thật:
+/// acc8 `provider.free-limit` 257 · `aborted` 7 · `provider.go-limit` 5 ·
+/// `provider.invalid-output` 1; acc10 `provider.quota` 2.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OcLoi {
+    /// `error.type`, vd `provider.go-limit`.
+    pub kind: String,
+    /// `error.message` nguyên văn.
+    pub message: String,
+    /// `time.created` của lượt lỗi (ms).
+    pub at_ms: Option<i64>,
+    /// «resets in 10h 2m» trong thân phản hồi ⟹ số phút (tính TỪ `at_ms`).
+    pub resets_in_min: Option<i64>,
+    /// Cửa hạn mức thân phản hồi khai (`monthly` · `weekly` · `rolling` …).
+    pub window: Option<String>,
 }
 
 /// Thư mục gốc phân vùng của một tài khoản.
@@ -455,9 +483,119 @@ pub fn read_sessions_at(path: &Path) -> Result<Vec<OcSession>, String> {
         out.retain(|s| !fork_cua_huba.contains(&s.id));
     }
     fill_tails_v2(&conn, &mut out)?;
+    fill_last_assistant_v2(&conn, &mut out)?;
     fill_heads_v2(&conn, &mut out)?;
     fill_first_prompts_v2(&conn, &mut out)?;
     Ok(out)
+}
+
+/// Lượt assistant MỚI NHẤT của [`TAIL_SESSIONS`] phiên mới nhất ⟹ `last_error` +
+/// `running_tool` ([`doc_luot_assistant_cuoi`]). Một truy vấn mỗi phiên, đi đúng chỉ
+/// mục `session_message_session_type_seq_idx`.
+///
+/// 🔴 Hà 15/12 *"trên tele không theo dõi được hết trạng thái của phiên khi dùng
+/// opencode"*: opencode ghi hết hạn mức / lỗi nhà cung cấp vào `data.error` của lượt
+/// assistant, và huba không đọc — phiên bị chặn hiện 💤 «đứng chờ» mãi.
+fn fill_last_assistant_v2(conn: &Connection, sessions: &mut [OcSession]) -> Result<(), String> {
+    if !has_table(conn, "session_message")? {
+        return Ok(());
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT data FROM session_message WHERE session_id = ?1 AND type = 'assistant' \
+             ORDER BY seq DESC LIMIT 1",
+        )
+        .map_err(|e| format!("đọc lượt assistant cuối: {e}"))?;
+    for s in sessions.iter_mut().take(TAIL_SESSIONS) {
+        let data: Option<String> = match stmt.query_row([&s.id], |r| r.get::<_, String>(0)) {
+            Ok(d) => Some(d),
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(e) => return Err(format!("đọc lượt assistant cuối ({}): {e}", s.id)),
+        };
+        if let Some(d) = data {
+            let (loi, tool) = doc_luot_assistant_cuoi(&d);
+            s.last_error = loi;
+            s.running_tool = tool;
+        }
+    }
+    Ok(())
+}
+
+/// Phần THUẦN của [`fill_last_assistant_v2`]: MỘT `session_message.data` của lượt
+/// assistant ⟹ (lỗi của lượt, công cụ đang chạy). JSON hỏng ⟹ `(None, None)`.
+pub fn doc_luot_assistant_cuoi(data: &str) -> (Option<OcLoi>, Option<String>) {
+    let Ok(v) = serde_json::from_str::<Value>(data) else {
+        return (None, None);
+    };
+    let loi = v.get("error").filter(|e| e.is_object()).map(|e| {
+        let chu = |k: &str| {
+            e.get(k)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        // Thân phản hồi là một CHUỖI JSON lồng — đọc như chữ, không phân tích tiếp.
+        let than = e
+            .pointer("/response/body")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        OcLoi {
+            kind: chu("type"),
+            message: chu("message"),
+            at_ms: v.pointer("/time/created").and_then(Value::as_i64),
+            resets_in_min: resets_in_min(than),
+            window: cua_han_muc(than),
+        }
+    });
+    let tool = v
+        .get("content")
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items.iter().rev().find(|it| {
+                it.get("type").and_then(Value::as_str) == Some("tool")
+                    && matches!(
+                        it.pointer("/state/status").and_then(Value::as_str),
+                        Some("running") | Some("pending")
+                    )
+            })
+        })
+        .and_then(|it| it.get("name").and_then(Value::as_str))
+        .map(str::to_string);
+    (loi, tool)
+}
+
+/// «resets in 10h 2m» / «resets in 3d 4h» / «resets in 45m» ⟹ số phút. THUẦN.
+pub fn resets_in_min(than: &str) -> Option<i64> {
+    let low = than.to_lowercase();
+    let (_, sau) = low.split_once("resets in ")?;
+    let mut tong: i64 = 0;
+    let mut thay = false;
+    for tu in sau.split_whitespace().take(3) {
+        let tu = tu.trim_end_matches([')', ',', '.', ';']);
+        let (so, don_vi) = tu.split_at(tu.find(|c: char| !c.is_ascii_digit()).unwrap_or(tu.len()));
+        let Ok(n) = so.parse::<i64>() else {
+            break;
+        };
+        let he_so = match don_vi {
+            "d" => 1440,
+            "h" => 60,
+            "m" => 1,
+            _ => break,
+        };
+        tong += n * he_so;
+        thay = true;
+    }
+    thay.then_some(tong)
+}
+
+/// «(monthly, resets in …)» ⟹ `monthly`. THUẦN.
+fn cua_han_muc(than: &str) -> Option<String> {
+    let low = than.to_lowercase();
+    let i = low.find(", resets in")?;
+    let truoc = &low[..i];
+    let tu = truoc.rsplit('(').next()?.trim();
+    (!tu.is_empty() && tu.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        .then(|| tu.to_string())
 }
 
 /// Dựng MỘT bản ghi nhật ký kiểu Claude vào `out` từ một bản ghi `session_message`
@@ -655,19 +793,22 @@ fn fill_state_v2(
             ))
         })
         .map_err(|e| format!("truy vấn trạng thái session_v2: {e}"))?;
-    let mut state: BTreeMap<String, (Option<bool>, Option<i64>)> = BTreeMap::new();
+    // (bận?, mốc rảnh, mốc bận)
+    type TrangThai = (Option<bool>, Option<i64>, Option<i64>);
+    let mut state: BTreeMap<String, TrangThai> = BTreeMap::new();
     for row in rows {
         let (id, agent, busy_at, idle_at) =
             row.map_err(|e| format!("đọc trạng thái session_v2: {e}"))?;
         if agent.as_deref() == Some("huba-fork") {
             forks.insert(id.clone());
         }
-        state.insert(id, (busy_state(busy_at, idle_at), idle_at));
+        state.insert(id, (busy_state(busy_at, idle_at), idle_at, busy_at));
     }
     for s in sessions.iter_mut() {
-        if let Some((b, idle)) = state.get(&s.id) {
+        if let Some((b, idle, busy)) = state.get(&s.id) {
             s.busy = *b;
             s.idle_ms = *idle;
+            s.busy_ms = *busy;
         }
     }
     Ok(forks)
@@ -1385,6 +1526,9 @@ fn query_sessions(
                 tail: String::new(),
                 head: String::new(),
                 busy: None,
+                busy_ms: None,
+                last_error: None,
+                running_tool: None,
             })
         })
         .map_err(|e| format!("truy vấn {} ({table}): {e}", path.display()))?;

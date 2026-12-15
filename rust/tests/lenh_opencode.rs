@@ -154,3 +154,30 @@ fn do_tren_kho_that() {
         );
     }
 }
+
+/// `stream()` / `handover_from_journal` cho phiên opencode đi CHUNG `parse_stream` qua bộ dịch: phải ra
+/// lượt «say» của CẢ chủ máy lẫn phiên — không có thì `/handover -a` cho phiên opencode hết hạn mức
+/// trả «nhật ký không có lượt nói nào» (15/12).
+#[test]
+fn luot_noi_opencode_vao_stream() {
+    let tail = dich(&[
+        ("user", luot_user("đẩy đi")),
+        ("assistant", luot_assistant_bi_chan()),
+    ]);
+    let st = huba::sessions::parse_stream(&tail, 20);
+    let noi: Vec<(String, String)> = st
+        .events
+        .iter()
+        .filter(|e| e.kind == "say")
+        .map(|e| (e.role.clone(), e.text.clone()))
+        .collect();
+    assert!(
+        noi.iter().any(|(r, t)| r == "user" && t.contains("đẩy đi")),
+        "thiếu lượt chủ máy: {noi:?}"
+    );
+    assert!(
+        noi.iter()
+            .any(|(r, t)| r == "assistant" && t.contains("Đẩy nhánh main")),
+        "thiếu lượt phiên: {noi:?}"
+    );
+}
