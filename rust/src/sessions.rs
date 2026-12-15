@@ -7953,6 +7953,14 @@ pub fn snapshot(cfg: &Config) -> SessionsSnapshot {
                 tty.clone(),
                 &crate::opencode::db_path(account),
             );
+            // Hộp chọn ĐỌC TỪ MÀN — cùng phép đo `parse_choices` của hàng Claude (nó
+            // đã nhận chân hộp `question` của opencode, đo 23/11). `asking` từ kho chỉ
+            // phủ `TAIL_SESSIONS` phiên mới nhất và không thấy hộp nào chưa ghi vào
+            // kho; màn là bản bù, như ca 30/08 của Claude (15/12, ma trận ngang hàng).
+            row.screen_choices = crate::keys::alive_tab(&tabs, &tty)
+                .and_then(|t| t.screen.as_deref())
+                .map(|m| crate::keys::parse_choices(m).len())
+                .unwrap_or(0);
             // pid của TUI: `running_shell` cần một gốc để đọc cây tiến trình —
             // pid 0 làm mọi phiên opencode trông như "đứng chờ" (đo 07/12:
             // phiên tfl5/mobile chạy cổng 17 phút mà đỉnh buồng đọc 💤).
