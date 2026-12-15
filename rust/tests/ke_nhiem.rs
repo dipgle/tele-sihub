@@ -109,3 +109,42 @@ fn khong_khai_lan_la_chua_ro_khong_phai_khac() {
         CungCayLan::Cung
     );
 }
+
+use huba::pipeline::{ke_nhiem_cu_ranh, KE_NHIEM_CU_RANH_SEC};
+
+/// Ca 15/12 (phiên huba opencode `ses_d92d89c3` → pts/13): phiên opencode KHÔNG có nhật ký `.jsonl` của
+/// Claude ⟹ `transcript_idle_seconds` = `None` ⟹ luật cũ đọc «không bao giờ rảnh», sổ kế nhiệm chờ 24 giờ
+/// rồi bỏ cuộc. Thiếu nhật ký thì đo bằng mốc hoạt động cuối của chính hàng (`last_activity` — opencode:
+/// `session_v2.time_updated`, ghi theo từng token nên đứng im nghĩa là thật sự thôi làm).
+#[test]
+fn phien_khong_co_nhat_ky_claude_ranh_theo_moc_hoat_dong_cuoi() {
+    assert!(ke_nhiem_cu_ranh(
+        false,
+        false,
+        None,
+        Some(KE_NHIEM_CU_RANH_SEC + 60)
+    ));
+    // Vừa hoạt động / đang làm / đang hỏi ⟹ CHƯA rảnh.
+    assert!(!ke_nhiem_cu_ranh(
+        false,
+        false,
+        None,
+        Some(KE_NHIEM_CU_RANH_SEC - 1)
+    ));
+    assert!(!ke_nhiem_cu_ranh(true, false, None, Some(3600)));
+    assert!(!ke_nhiem_cu_ranh(false, true, None, Some(3600)));
+    // Không đo được gì ⟹ không phải rảnh.
+    assert!(!ke_nhiem_cu_ranh(false, false, None, None));
+}
+
+/// Có nhật ký thì nhật ký THẮNG: Claude ghi nhật ký giữa lượt, `last_activity` có thể là mốc sổ cũ hơn.
+#[test]
+fn co_nhat_ky_claude_thi_nhat_ky_thang() {
+    assert!(!ke_nhiem_cu_ranh(false, false, Some(10), Some(3600)));
+    assert!(ke_nhiem_cu_ranh(
+        false,
+        false,
+        Some(KE_NHIEM_CU_RANH_SEC),
+        Some(5)
+    ));
+}

@@ -149,6 +149,29 @@ pub fn last_user_seq(path: &Path, session_id: &str) -> Result<Option<i64>, Strin
     .map_err(|e| format!("hỏi seq lượt user ({}): {e}", path.display()))
 }
 
+/// Phiên `session_id` đang BẬN không — đọc thẳng `session_v2.time_busy/time_idle`
+/// ([`busy_state`]) đúng lúc hỏi, không qua ảnh chụp của vòng.
+///
+/// `Ok(None)` = kho không khai (thiếu cột / thiếu hàng) · `Err` = KHÔNG ĐỌC ĐƯỢC.
+pub fn session_busy(path: &Path, session_id: &str) -> Result<Option<bool>, String> {
+    let conn = mo_kho_doc(path)?;
+    if !has_table(&conn, "session_v2")? {
+        return Ok(None);
+    }
+    match conn.query_row(
+        "SELECT time_busy, time_idle FROM session_v2 WHERE id = ?1",
+        [session_id],
+        |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?)),
+    ) {
+        Ok((b, i)) => Ok(busy_state(b, i)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        // Kho đời cũ không có hai cột ⟹ "không khai", không phải hỏng.
+        // (rusqlite trả `SqlInputError` cho lỗi lúc dịch câu — so theo chữ, không theo biến thể.)
+        Err(e) if e.to_string().contains("no such column") => Ok(None),
+        Err(e) => Err(format!("hỏi bận/rảnh ({}): {e}", path.display())),
+    }
+}
+
 /// Chữ của MỌI lượt USER có `seq` LỚN HƠN `tu` — phần "nhật ký ghi thêm" kể từ
 /// mốc, thay cho `phan_moi_nhat_ky` của nhật ký `.jsonl`.
 ///
@@ -190,6 +213,150 @@ pub fn user_turns_after(path: &Path, session_id: &str, tu: i64) -> Option<Vec<St
         );
     }
     Some(out)
+}
+
+/// Bao nhiêu bản ghi cuối đọc để dựng LƯỢT CUỐI cho [`last_turns_claude_shape`] — cùng
+/// cỡ cửa sổ đuôi `TAIL_ROWS` của nhãn.
+pub const TURN_ROWS: usize = 80;
+
+/// Mấy bản ghi CUỐI của phiên `session_id`, dựng lại theo HÌNH DẠNG nhật ký `.jsonl` của
+/// Claude để `sessions::commands_in_last_turn` đọc — nguồn NÚT LỆNH (▶️/🖥) cho phiên opencode.
+///
+/// 🔴 Nợ `cmd_source_no_transcript` (đo 15/12 trên `~/huba/logs/huba.log`): 1669/1980 dòng là phiên
+/// `ses_…` — `commands_of` chỉ biết tìm `.jsonl`, nên phiên opencode KHÔNG BAO GIỜ có nút lệnh, kể cả
+/// lệnh cổng bảo mật vừa chặn (đúng nhánh đáng giá nhất). Hình dạng THẬT của kho (acc9, 15/12):
+/// - lượt `user`: `{"text":"…"}` (hoặc `content[].text` ở bản cũ — [`chu_luot_user`]);
+/// - lượt `assistant`: `content[]` gồm `text` · `reasoning` · `tool` — `tool` mang `name:"shell"`,
+///   `id`, `state.input.command`, `state.status`; lệnh bị cổng chặn ⟹ `state.status:"error"` +
+///   `state.error.type:"permission.rejected"` (40/41 lỗi `shell` gần nhất).
+///
+/// Dịch MỘT-MỘT, không thêm nội dung: `shell` ⟹ `tool_use` tên `Bash`; `permission.rejected` ⟹
+/// `tool_result` `is_error` mang câu từ chối của Claude (`result_says_denied` đọc ĐÚNG câu ấy, và
+/// chỉ bộ dịch này biết chắc đây là cổng chặn chứ không phải một lệnh chạy hỏng). `cwd` = thư mục
+/// phiên (`session_v2.directory`) — opencode không ghi `cwd` theo bản ghi.
+///
+/// `Err` = KHÔNG ĐỌC ĐƯỢC (kho mất / thiếu bảng) · `Ok("")` = đọc được, phiên chưa có bản ghi nào.
+pub fn last_turns_claude_shape(
+    path: &Path,
+    session_id: &str,
+    rows: usize,
+) -> Result<String, String> {
+    let conn = mo_kho_doc(path)?;
+    if !has_table(&conn, "session_message")? {
+        return Err(format!("{} thiếu bảng session_message", path.display()));
+    }
+    let dir: Option<String> = if has_table(&conn, "session_v2")? {
+        conn.query_row(
+            "SELECT directory FROM session_v2 WHERE id = ?1",
+            [session_id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            e if e.to_string().contains("no such column") => Ok(None),
+            e => Err(format!("hỏi thư mục phiên ({}): {e}", path.display())),
+        })?
+    } else {
+        None
+    };
+    let mut stmt = conn
+        .prepare(
+            "SELECT type, data FROM session_message \
+             WHERE session_id = ?1 AND type IN ('user','assistant') \
+             ORDER BY seq DESC LIMIT ?2",
+        )
+        .map_err(|e| format!("đọc lượt cuối session_message: {e}"))?;
+    let mut ban_ghi: Vec<(String, String)> = stmt
+        .query_map(rusqlite::params![session_id, rows as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(|e| format!("truy vấn lượt cuối session_message: {e}"))?
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("đọc lượt cuối session_message: {e}"))?;
+    ban_ghi.reverse();
+    let mut out = String::new();
+    for (kind, data) in &ban_ghi {
+        dich_ban_ghi(&mut out, kind, data, dir.as_deref());
+    }
+    Ok(out)
+}
+
+/// Phần THUẦN của [`last_turns_claude_shape`]: MỘT bản ghi `session_message` ⟹ 0..n dòng `.jsonl`
+/// kiểu Claude. Bản ghi không đọc được ⟹ không dòng nào (lượt cuối đọc hụt một bản ghi chỉ thiếu
+/// nút, không bịa nút).
+pub fn dich_ban_ghi(out: &mut String, kind: &str, data: &str, cwd: Option<&str>) {
+    let mut day = |v: Value| {
+        out.push_str(&v.to_string());
+        out.push('\n');
+    };
+    if kind == "user" {
+        if let Some(t) = chu_luot_user(data) {
+            day(serde_json::json!({ "type": "user", "message": { "content": t } }));
+        }
+        return;
+    }
+    if kind != "assistant" {
+        return;
+    }
+    let Ok(v) = serde_json::from_str::<Value>(data) else {
+        return;
+    };
+    let Some(items) = v.get("content").and_then(Value::as_array) else {
+        return;
+    };
+    let mut blocks: Vec<Value> = Vec::new();
+    let mut chan: Vec<Value> = Vec::new();
+    for it in items {
+        match it.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                if let Some(t) = it.get("text").and_then(Value::as_str) {
+                    if !t.trim().is_empty() {
+                        blocks.push(serde_json::json!({ "type": "text", "text": t }));
+                    }
+                }
+            }
+            Some("tool") if it.get("name").and_then(Value::as_str) == Some("shell") => {
+                let st = it.get("state");
+                let (Some(id), Some(cmd)) = (
+                    it.get("id").and_then(Value::as_str),
+                    st.and_then(|s| s.pointer("/input/command"))
+                        .and_then(Value::as_str),
+                ) else {
+                    continue;
+                };
+                blocks.push(serde_json::json!({
+                    "type": "tool_use", "name": "Bash", "id": id, "input": { "command": cmd }
+                }));
+                let bi_chan = st.and_then(|s| s.get("status")).and_then(Value::as_str)
+                    == Some("error")
+                    && st
+                        .and_then(|s| s.pointer("/error/type"))
+                        .and_then(Value::as_str)
+                        == Some("permission.rejected");
+                if bi_chan {
+                    chan.push(serde_json::json!({
+                        "type": "tool_result", "tool_use_id": id, "is_error": true,
+                        "content": format!(
+                            "Permission to use Bash with command {cmd} has been denied. (opencode: permission.rejected)"
+                        )
+                    }));
+                }
+            }
+            _ => {}
+        }
+    }
+    if !blocks.is_empty() {
+        let mut rec = serde_json::json!({ "type": "assistant", "message": { "content": blocks } });
+        if let Some(c) = cwd {
+            rec["cwd"] = Value::String(c.to_string());
+        }
+        day(rec);
+    }
+    if !chan.is_empty() {
+        // Claude trả kết quả công cụ dưới vai `user` gồm TOÀN `tool_result` — `is_owner_turn` biết
+        // bỏ qua đúng hình dạng ấy, nên đây không bị đọc thành ranh giới lượt.
+        day(serde_json::json!({ "type": "user", "message": { "content": chan } }));
+    }
 }
 
 /// Chữ của MỘT lượt USER trong `session_message.data`. Hai hình dạng đã đo trên

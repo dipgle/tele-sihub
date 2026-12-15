@@ -4837,6 +4837,14 @@ pub fn commands_of(cfg: &Config, session_id: &str, max: usize) -> Vec<Cmd> {
     if session_id.is_empty() || is_shell_id(session_id) {
         return Vec::new();
     }
+    // opencode không có `.jsonl` — sổ của nó là kho SQLite (`session_message`).
+    // Trước 15/12 nhánh này rơi thẳng xuống `cmd_source_no_transcript`: 1669/1980
+    // dòng log là phiên `ses_…`, tức phiên opencode KHÔNG BAO GIỜ có nút lệnh.
+    if is_opencode_session_id(session_id) {
+        if let Some(tail) = opencode_turns_for_commands(cfg, session_id) {
+            return commands_in_last_turn(&tail, max);
+        }
+    }
     let Some(path) = find_transcript_any(cfg, session_id) else {
         // KHÔNG rơi về màn: màn là thứ vừa bị thay. Nhưng cũng không im — "0
         // nút vì phiên chưa nói gì" và "0 nút vì huba không tìm ra sổ" đọc lên y
@@ -4854,6 +4862,36 @@ pub fn commands_of(cfg: &Config, session_id: &str, max: usize) -> Vec<Cmd> {
             Vec::new()
         }
     }
+}
+
+/// Lượt cuối của phiên opencode `session_id`, dựng theo hình dạng `.jsonl` của Claude
+/// ([`crate::opencode::last_turns_claude_shape`]). Hỏi kho của TỪNG tài khoản opencode;
+/// kho nào có bản ghi của phiên thì lấy kho ấy. `None` = không kho nào có (log
+/// `cmd_source_no_opencode_rows` kèm lỗi đọc từng kho — "0 nút" không được đọc lên như
+/// "phiên chưa nói gì" khi thật ra huba không đọc được kho).
+fn opencode_turns_for_commands(cfg: &Config, session_id: &str) -> Option<String> {
+    let mut loi: Vec<String> = Vec::new();
+    for acc in cfg
+        .claude_accounts_or_ambient()
+        .into_iter()
+        .filter(|a| a.is_opencode())
+    {
+        let db = crate::opencode::db_path(&acc);
+        if !db.is_file() {
+            continue;
+        }
+        match crate::opencode::last_turns_claude_shape(&db, session_id, crate::opencode::TURN_ROWS)
+        {
+            Ok(t) if !t.is_empty() => return Some(t),
+            Ok(_) => {}
+            Err(e) => loi.push(format!("{}: {e}", acc.name)),
+        }
+    }
+    logging::info(
+        "cmd_source_no_opencode_rows",
+        json!({ "session": session_id, "err": loi }),
+    );
+    None
 }
 
 /// Bản ghi `user` MANG CHỮ — tức chủ máy vừa gõ, tức ranh giới của một lượt.

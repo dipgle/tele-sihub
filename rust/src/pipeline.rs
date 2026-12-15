@@ -6935,6 +6935,25 @@ pub fn ke_nhiem_buoc(tuoi: i64, cu_con: bool, moi_len: bool, cu_ranh: bool) -> K
     }
 }
 
+/// Phiên cũ đã RẢNH đủ lâu để giao sổ đóng chưa. THUẦN — hai phép đo ở chỗ gọi:
+/// `nhat_ky_giay` = nhật ký `.jsonl` của Claude đứng im bao lâu (`None` khi không có);
+/// `hoat_dong_giay` = mốc hoạt động cuối của chính hàng (`last_activity`).
+pub fn ke_nhiem_cu_ranh(
+    working: bool,
+    asking: bool,
+    nhat_ky_giay: Option<i64>,
+    hoat_dong_giay: Option<i64>,
+) -> bool {
+    // 🔴 15/12: phiên opencode KHÔNG có nhật ký `.jsonl` ⟹ `nhat_ky_giay` luôn `None` ⟹ bản cũ phán «không
+    // bao giờ rảnh», sổ kế nhiệm chờ 24 giờ rồi bỏ cuộc. Thiếu nhật ký ⟹ đo bằng `last_activity` của hàng
+    // (opencode: `session_v2.time_updated`, ghi theo từng token). Có nhật ký thì nhật ký thắng.
+    !working
+        && !asking
+        && nhat_ky_giay
+            .or(hoat_dong_giay)
+            .is_some_and(|g| g >= KE_NHIEM_CU_RANH_SEC)
+}
+
 fn so_ke_nhiem(db: &Db) -> BTreeMap<String, KeNhiem> {
     let Some(v) = db.cursor_or_log(KE_NHIEM_KEY) else {
         return BTreeMap::new();
@@ -7029,10 +7048,12 @@ pub fn ke_nhiem_tick(db: &Db, cfg: &Config, live: &crate::sessions::SessionsSnap
             .filter(la_phien)
             .find(|s| s.tty.trim_start_matches("/dev/") == k.y && &s.session_id != cu_id);
         let cu_ranh = cu.is_some_and(|s| {
-            !s.working
-                && s.asking.is_none()
-                && crate::sessions::transcript_idle_seconds(cfg, &s.session_id)
-                    .is_some_and(|g| g >= KE_NHIEM_CU_RANH_SEC)
+            ke_nhiem_cu_ranh(
+                s.working,
+                s.asking.is_some(),
+                crate::sessions::transcript_idle_seconds(cfg, &s.session_id),
+                crate::sessions::idle_seconds(s.last_activity.as_deref()),
+            )
         });
         let noi = |chu: &str| {
             if let Some(tg) = crate::telegram::inbox() {
@@ -9045,6 +9066,10 @@ enum DanVao {
     DaGui,
     /// Chữ còn NẰM TRONG ô nhập, chưa gửi (`Delivered` khác `Gone`).
     NamTrongO(String),
+    /// opencode ĐANG BẬN đã nhận khối vào HÀNG CHỜ của nó: ô nhập trống, kho chưa
+    /// có lượt `user` — khối vào hội thoại khi lượt hiện tại xong. Luồng canh nền
+    /// [`canh_hang_cho_opencode`] báo lại khi thấy. Mang ghi chú để log.
+    XepHang(String),
     /// Chưa gõ — và VÌ SAO, luôn mang theo: không cửa sổ · không hỏi được
     /// Terminal · tab sắp nhận chữ không phải của phiên hay không đọc được
     /// ([`paste_target_ok`]) · Terminal trả lỗi lúc gõ. Từng là
@@ -9207,6 +9232,7 @@ fn phan_moi_nhat_ky(path: &std::path::Path, tu: u64) -> Option<String> {
 /// ghi `session_message` trong SQLite (đọc các lượt `user` có `seq` lớn hơn
 /// mốc). Cùng một câu hỏi, cùng ba kết cục "đọc được / không thấy / không đọc
 /// được" — chỉ khác hình dạng nguồn, không khác luật.
+#[derive(Clone)]
 enum NhatKy {
     /// `(tệp nhật ký, byte mốc)`.
     Tep(std::path::PathBuf, u64),
@@ -9333,6 +9359,32 @@ fn xac_nhan_da_gui(
                 "man": man.as_ref().map(|_| "đọc được").unwrap_or("KHÔNG đọc được"),
                 "why": format!("màn khai đã gửi nhưng nhật ký phiên chưa nhận sau {XAC_NHAN_NHAT_KY_SEC} s") }),
     );
+    // 🔴 opencode BẬN giữ khối trong HÀNG CHỜ của nó (15/12): ô nhập TRỐNG, kho chưa
+    // có lượt `user` tới khi lượt hiện tại xong — đo 14/12 hai ca: 22:37:52Z dán →
+    // 22:38:42Z vào kho (~50 s); 10:08:50Z → 10:09:06Z (~16 s). Cả hai bị báo «còn
+    // NẰM TRONG Ô», đúng lúc ấy trông vậy, sai ngay sau đó. Không Enter bù (ô trống —
+    // Enter rời sẽ gửi một lượt rỗng), mà canh nền tới khi hàng `user` hiện.
+    if !bam {
+        if let (NhatKy::Opencode { db, session, .. }, Ok(m)) = (nk, &man) {
+            let ban = match crate::opencode::session_busy(db, session) {
+                Ok(b) => b,
+                Err(e) => {
+                    logging::warn(
+                        "runin_opencode_ban_khong_do_duoc",
+                        json!({ "session": s.session_id, "err": e,
+                                "effect": "không phán được hàng chờ — giữ câu «nằm trong ô»" }),
+                    );
+                    None
+                }
+            };
+            if opencode_khoi_xep_hang(ban, m, block) {
+                canh_hang_cho_opencode(nk.clone(), line.to_string(), crate::sessions::shown(s));
+                return DanVao::XepHang(format!(
+                    "opencode bận, ô nhập trống, kho chưa có lượt user sau {XAC_NHAN_NHAT_KY_SEC} s — hàng chờ"
+                ));
+            }
+        }
+    }
     if bam {
         let how = crate::keys::press_enter(w);
         if cho_nhat_ky_nhan(nk, line) {
@@ -9347,6 +9399,98 @@ fn xac_nhan_da_gui(
     DanVao::NamTrongO(format!(
         "màn khai đã gửi, nhật ký phiên chưa nhận sau {XAC_NHAN_NHAT_KY_SEC} s — KHÔNG bấm Enter (ô không thấy khối của huba, hoặc có hộp chọn)"
     ))
+}
+
+/// Khối dán vào phiên opencode chưa vào kho có phải đang nằm trong HÀNG CHỜ của
+/// opencode không. THUẦN. Chỉ `true` khi CẢ HAI phép đo cùng nói: kho khai phiên
+/// BẬN (`Some(true)`) **và** đọc được ô nhập trên màn mà ô ấy không còn khối.
+/// Không đọc được ô (`None`) hay không biết bận/rảnh ⟹ `false`: không đo được
+/// thì không đổi câu báo.
+pub fn opencode_khoi_xep_hang(ban: Option<bool>, man: &str, block: &str) -> bool {
+    if ban != Some(true) {
+        return false;
+    }
+    match crate::keys::opencode_input_text(man) {
+        Some(o) => {
+            let o = crate::keys::squash_box(&o);
+            if o.is_empty() {
+                return true;
+            }
+            // opencode thu khối dán thành nhãn `[Pasted ~N lines]` — không còn chữ
+            // gốc để so, và nhãn ấy CHÍNH LÀ khối còn nằm trong ô (màn 23/11).
+            if o.contains("[Pasted") {
+                return false;
+            }
+            let dau: String = crate::keys::squash_box(block).chars().take(16).collect();
+            !o.contains(&dau)
+        }
+        None => false,
+    }
+}
+
+/// Canh hàng chờ của opencode tối đa bao lâu. Lượt dài nhất đo được của một phiên
+/// opencode chạy cổng là cỡ 17 phút (07/12) — 30 phút là chỗ cho lượt dài, không
+/// canh mãi.
+const HANG_CHO_OPENCODE_MAX_SEC: u64 = 1800;
+
+/// Luồng NỀN: chờ khối `[huba chạy hộ] $ line` vào kho (`session_message`) rồi NÓI
+/// — câu lúc dán chỉ hứa «đang ở hàng chờ», câu này là kết cục. Ba kết cục đều
+/// nói: vào rồi (sau N s) · quá [`HANG_CHO_OPENCODE_MAX_SEC`] · không lần nào đọc
+/// được kho.
+fn canh_hang_cho_opencode(nk: NhatKy, line: String, ten: String) {
+    let bat_dau = std::time::Instant::now();
+    let spawned = std::thread::Builder::new()
+        .name("runin-hang-cho".into())
+        .spawn(move || {
+            let ket = cho_nhat_ky(
+                || nk.luot_moi(),
+                std::time::Duration::from_secs(HANG_CHO_OPENCODE_MAX_SEC),
+                |v| v.iter().any(|chu| co_khoi_chay_ho(chu, &line)),
+            );
+            let giay = bat_dau.elapsed().as_secs() + XAC_NHAN_NHAT_KY_SEC;
+            let chu = match ket {
+                Some(true) => {
+                    logging::info(
+                        "runin_hang_cho_da_vao",
+                        json!({ "phien": ten, "sau_sec": giay }),
+                    );
+                    format!(
+                        "✅ Kết quả đã vào hội thoại của {ten} sau ~{giay} s (phiên bận nên opencode giữ ở hàng chờ tới hết lượt).\n$ {line}"
+                    )
+                }
+                Some(false) => {
+                    logging::warn(
+                        "runin_hang_cho_qua_han",
+                        json!({ "phien": ten, "sau_sec": giay }),
+                    );
+                    format!(
+                        "⚠ Sau {} phút kết quả vẫn CHƯA vào hội thoại của {ten} — huba thôi canh. Xem /shot.\n$ {line}",
+                        giay / 60
+                    )
+                }
+                None => {
+                    logging::warn(
+                        "runin_hang_cho_khong_doc_duoc",
+                        json!({ "phien": ten, "sau_sec": giay }),
+                    );
+                    format!(
+                        "⚠ Không đọc được kho của {ten} suốt {} phút — KHÔNG biết kết quả đã vào hội thoại chưa. Xem /shot.\n$ {line}",
+                        giay / 60
+                    )
+                }
+            };
+            if let Some(tg) = crate::telegram::inbox() {
+                if let Err(e) = tg.send_text(&chu) {
+                    logging::error("runin_hang_cho_say_failed", json!({ "err": e }));
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        logging::error(
+            "runin_hang_cho_spawn_failed",
+            json!({ "err": e.to_string(), "effect": "không ai báo khi khối vào hội thoại" }),
+        );
+    }
 }
 
 /// MỘT cửa dán kết quả `/runin` vào phiên — dùng chung cho đường cũ trong
@@ -9400,6 +9544,9 @@ enum Tra {
     ChoLai(String),
     /// Một luồng khác đang trả đúng việc này.
     DangGiu,
+    /// opencode bận đã nhận khối vào hàng chờ — `XACK` được (dán lại là hai bản);
+    /// luồng [`canh_hang_cho_opencode`] báo khi khối vào hội thoại.
+    XepHang,
 }
 
 /// Câu xác nhận của luồng chạy lệnh khi kết quả đi qua sổ việc.
@@ -9417,7 +9564,17 @@ fn ack_tra_viec(tra: Tra, s: &crate::sessions::LiveSession, line: &str, report: 
             crate::exec::truncate(&why, 160)
         ),
         Tra::DangGiu => format!("⏳ Đã chạy xong — kết quả đang được trả vào phiên.\n\n{duoi}"),
+        Tra::XepHang => cau_xep_hang(s, &duoi),
     }
+}
+
+/// Câu báo khi opencode bận giữ khối ở hàng chờ — MỘT câu cho cả đường cũ lẫn sổ việc.
+fn cau_xep_hang(s: &crate::sessions::LiveSession, duoi: &str) -> String {
+    format!(
+        "⏳ Đã chạy xong. {} đang bận — opencode đã nhận kết quả vào HÀNG CHỜ (ô nhập trống), \
+         vào hội thoại khi lượt hiện tại xong; huba báo khi thấy.\n\n{duoi}",
+        crate::sessions::shown(s)
+    )
 }
 
 /// Việc đang được trả — để luồng vừa có kết quả và vòng chạy không cùng dán
@@ -9575,6 +9732,24 @@ fn tra_viec_mot(
                 crate::sessions::shown(&s)
             ))
         }
+        DanVao::XepHang(note) => {
+            if let Err(e) = so.danh_dau(
+                &mut r,
+                id,
+                Buoc::DaGui,
+                Some(&format!("hàng chờ opencode — {note}")),
+            ) {
+                logging::error(
+                    "so_viec_danh_dau_hong",
+                    json!({ "viec": id, "buoc": "da_gui", "err": e.to_string() }),
+                );
+            }
+            logging::info(
+                "runin_block_queued_opencode",
+                json!({ "session": s.session_id, "viec": id, "note": note }),
+            );
+            Tra::XepHang
+        }
         DanVao::ChuaDan(why) => {
             if tuoi >= RUNIN_GIVE_UP_SEC {
                 logging::error(
@@ -9622,7 +9797,8 @@ fn so_viec_tra_tick(cfg: &Config, live: &[crate::sessions::LiveSession], now: i6
         Err(e) => so_viec_hong("ket_qua_treo", &e),
     }
     for (m, id) in muc {
-        if let Tra::DaDan | Tra::Khep(_) = tra_viec(cfg, id, None, live, now, false) {
+        if let Tra::DaDan | Tra::Khep(_) | Tra::XepHang = tra_viec(cfg, id, None, live, now, false)
+        {
             if let Err(e) = so.da_tra(&mut r, &m) {
                 logging::error(
                     "so_viec_xack_hong",
@@ -10129,6 +10305,21 @@ pub fn runin_pending_tick(db: &Db, cfg: &Config, now: i64) {
                 say_closed(cfg, &format!(
                     "⚠ Kết quả còn trong ô nhập hoặc chưa xác nhận gửi ({why}). Không dán thêm bản trùng. Bấm /send_{} để gửi.\n$ {}\n{}",
                     crate::sessions::ma_lien_ket(&p.s), p.l, crate::exec::truncate(&p.b, 1200)));
+                continue;
+            }
+            DanVao::XepHang(note) => {
+                logging::info(
+                    "runin_pending_queued_opencode",
+                    json!({ "session": p.s, "note": note, "waited_sec": now - p.t }),
+                );
+                say_closed(
+                    cfg,
+                    &format!(
+                        "⏳ Đã dán được kết quả sau {} giây chờ Terminal — phiên opencode đang bận nên khối nằm ở HÀNG CHỜ, vào hội thoại khi lượt hiện tại xong; huba báo khi thấy.\n$ {}",
+                        now - p.t,
+                        p.l
+                    ),
+                );
                 continue;
             }
             DanVao::ChuaDan(why) => {
@@ -12796,6 +12987,16 @@ fn watch_long_job(job: LongJob) {
                                         line,
                                         crate::exec::truncate(&report, 400),
                                         sid = crate::sessions::ma_lien_ket(&s.session_id)
+                                    )
+                                }
+                                DanVao::XepHang(note) => {
+                                    logging::info(
+                                        "runin_block_queued_opencode",
+                                        json!({ "session": s.session_id, "n": n, "note": note }),
+                                    );
+                                    cau_xep_hang(
+                                        &s,
+                                        &format!("$ {}\n{}", line, crate::exec::truncate(&report, 400)),
                                     )
                                 }
                                 // 🔴 KHÔNG BỎ CUỘC Ở ĐÂY — xem [`RUNIN_PENDING_KEY`].
