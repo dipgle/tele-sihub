@@ -1669,6 +1669,49 @@ struct Proc {
     command: String,
 }
 
+/// Đọc `OPENCODE_SESSION_ID` trong khối `environ` (các mục cách nhau bởi `\0`) — thuần.
+/// Mọi tiến trình công cụ của opencode mang biến này (đo 16/12, acc9); TUI và `serve` thì không.
+pub fn phien_opencode_trong_environ(environ: &[u8]) -> Option<String> {
+    environ
+        .split(|b| *b == 0)
+        .find_map(|m| m.strip_prefix(b"OPENCODE_SESSION_ID="))
+        .and_then(|v| std::str::from_utf8(v).ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
+/// Bảng `phiên opencode → pid` của MỌI tiến trình mang `OPENCODE_SESSION_ID`, quét
+/// `/proc/<pid>/environ` một lượt cho cả ảnh chụp. Chỉ đọc giá trị của MỘT biến — khối
+/// môi trường mang khoá API, không có gì khác được giữ lại hay ghi log.
+///
+/// Ngoài Linux không có `/proc` ⟹ bảng RỖNG, và lần đầu NÓI ra (không đo được ≠ không có).
+fn lenh_nen_tach_theo_phien(procs: &Procs) -> HashMap<String, Vec<i64>> {
+    let mut out: HashMap<String, Vec<i64>> = HashMap::new();
+    if !std::path::Path::new("/proc/self/environ").exists() {
+        static NOI: std::sync::Once = std::sync::Once::new();
+        NOI.call_once(|| {
+            logging::info(
+                "opencode_lenh_nen_tach_khong_do",
+                json!({ "why": "không có /proc — lệnh nền đã tách (setsid/nohup) của phiên opencode không thấy được, chỉ thấy con còn trong cây TUI" }),
+            )
+        });
+        return out;
+    }
+    for pid in procs.by_pid.keys() {
+        let Ok(env) = std::fs::read(format!("/proc/{pid}/environ")) else {
+            continue; // tiến trình vừa thoát, hoặc của người dùng khác
+        };
+        if let Some(sid) = phien_opencode_trong_environ(&env) {
+            out.entry(sid).or_default().push(*pid);
+        }
+    }
+    for v in out.values_mut() {
+        v.sort_unstable();
+    }
+    out
+}
+
 /// Mọi tiến trình trên máy, đọc MỘT LẦN cho cả ảnh chụp.
 ///
 /// Trước lượt 2026-08-15 đây là hai phép đo tách rời và cả hai đều tính theo
@@ -7918,6 +7961,7 @@ pub fn snapshot(cfg: &Config) -> SessionsSnapshot {
                 }
             }
         }
+        let mut nen_tach: Option<HashMap<String, Vec<i64>>> = None;
         for s in rows {
             let idle_ms = s.idle_ms;
             let binding = bindings.get(&s.id);
@@ -8022,6 +8066,30 @@ pub fn snapshot(cfg: &Config) -> SessionsSnapshot {
                             "why": "có vỏ shell đang chạy dưới TUI — mốc busy/idle của sổ chưa cập nhật trong lượt" }),
                 );
                 row.working = true;
+            }
+            // Lệnh nền ĐÃ TÁCH (`setsid … &`, `nohup … &`): cha nó thành systemd, nên phép
+            // dò cây con ở trên không thấy. Nghiệm thu thật 16/12 (acc9 `ses_d836fb2b`):
+            // `setsid nohup sleep 300 &` ⟹ hàng vẫn 💤 (`bg_shell: false`). Mọi tiến trình
+            // công cụ của opencode mang `OPENCODE_SESSION_ID=<phiên>`; TUI và `serve` thì không.
+            if !row.working && !row.bg_shell {
+                let bang = nen_tach.get_or_insert_with(|| lenh_nen_tach_theo_phien(&procs));
+                if let Some(pids) = bang.get(&row.session_id) {
+                    let ngoai: Vec<i64> = pids
+                        .iter()
+                        .copied()
+                        .filter(|p| row.pid <= 0 || !procs.duoi_goc(*p, row.pid))
+                        .collect();
+                    if let Some(p0) = ngoai.first() {
+                        row.bg_shell = true;
+                        crate::logging::info(
+                            "opencode_lenh_nen_tach",
+                            json!({ "session": row.session_id, "pid": row.pid, "so": ngoai.len(),
+                                    "tool_pid": p0,
+                                    "cmd": procs.by_pid.get(p0).map(|x| crate::exec::truncate(&x.command, 120)),
+                                    "why": "tiến trình mang OPENCODE_SESSION_ID của phiên nhưng nằm ngoài cây TUI ⟹ lệnh nền đã tách — bg_shell" }),
+                        );
+                    }
+                }
             }
             out.sessions.push(row);
         }
