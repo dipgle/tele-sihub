@@ -482,7 +482,15 @@ pub fn thieu_tham_so(text: &str) -> Option<String> {
         .unwrap_or((dau, ""));
     let verb = verb.split('@').next().unwrap_or(verb).to_lowercase();
     let r = lookup(&verb)?;
-    if !matches!(r.arg, Arg::RestRequired) || !rest.is_empty() {
+    let thieu = match r.arg {
+        Arg::RestRequired => rest.is_empty(),
+        // Luật riêng (`/runin <id> <dòng lệnh>`, `/set <khoá> <giá trị>`, `/ask`): CHÍNH bộ đọc lệnh
+        // từ chối dòng này ⟹ nó thiếu/sai vế. Hà 17/12: `/runin d832e178` (thiếu dòng lệnh) bị đáp
+        // «Chưa hiểu lệnh này — gõ /help», như thể /runin không tồn tại.
+        Arg::Custom => crate::verbs::parse_command(t).is_none(),
+        _ => false,
+    };
+    if !thieu {
         return None;
     }
     Some(format!(
