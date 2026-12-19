@@ -287,14 +287,21 @@ pub fn goi_y_hong(cli: &str, tuoi_ms: i64) -> String {
     if l.contains("econn") || l.contains("enotfound") || l.contains("etimedout") {
         s.push_str("\n🌐 lỗi MẠNG của máy khi đổi mã (không phải mã sai) — kiểm mạng rồi thử lại.");
     }
-    if tuoi_ms >= LOGIN_STALE_MS {
+    if mo_luot_moi_khi_hong(tuoi_ms) {
         s.push_str(&format!(
-            "\n⏱ cửa sổ đăng nhập mở {} phút trước khi dán mã — lượt cũ dễ hết hạn: mở lượt MỚI \
-             rồi dán mã ngay sau khi đăng nhập.",
+            "\n⏱ cửa sổ đăng nhập mở {} phút trước khi dán mã — đường dẫn cũ đã quá hạn. huba \
+             mở lượt MỚI ngay dưới: dùng ĐƯỜNG DẪN MỚI, đăng nhập xong dán mã NGAY.",
             tuoi_ms / 60_000
         ));
     }
     s
+}
+
+/// Lượt hỏng có nên tự mở lượt mới không. Đo nhật ký 13/11–19/12: lượt THÀNH CÔNG đều dán
+/// mã ≤ 1,3 phút sau khi mở; mọi lượt «That code wasn't accepted» dán sau 27–116 phút —
+/// mã sinh từ đường dẫn cũ, dán lại vào đâu cũng hỏng, nên phải có đường dẫn mới. THUẦN.
+pub fn mo_luot_moi_khi_hong(tuoi_ms: i64) -> bool {
+    tuoi_ms >= LOGIN_STALE_MS
 }
 
 /// pid của `auth login` đang chạy trên `tty` — `None` = CLI đã thoát (hoặc hỏi `ps` hỏng).
@@ -698,9 +705,21 @@ pub fn finish(cfg: &Config, db: &Db, name: &str, code: &str) -> String {
         Ket::Hong(t) => {
             let dong = dong_cua_so(name, w);
             forget(db, name);
-            let goi_y = goi_y_hong(&t, chrono::Utc::now().timestamp_millis() - mo_luc);
+            let tuoi = chrono::Utc::now().timestamp_millis() - mo_luc;
+            let goi_y = goi_y_hong(&t, tuoi);
+            // Mã đã dán sinh từ đường dẫn CŨ — gửi lại mã ấy vào đâu cũng hỏng; mở luôn
+            // lượt mới để người cầm điện thoại có đường dẫn còn hạn (ca 19/12: 116 phút).
+            let tiep = if mo_luot_moi_khi_hong(tuoi) {
+                logging::info(
+                    "account_login_reopen_stale",
+                    json!({ "account": name, "window": w, "tuoi_ms": tuoi }),
+                );
+                format!("\n\n{}", start(cfg, db, name))
+            } else {
+                format!("\nThử lại: /accounts {name} -l")
+            };
             format!(
-                "⚠ {name} — CLI nói: «{}»\n{dong}{goi_y}\nThử lại: /accounts {name} -l",
+                "⚠ {name} — CLI nói: «{}»\n{dong}{goi_y}{tiep}",
                 crate::exec::truncate(&t, 300)
             )
         }

@@ -45,6 +45,30 @@ fn goi_y_hong_noi_mang_va_tuoi_cua_so_chi_khi_co() {
 }
 
 #[test]
+fn luot_hong_qua_han_tu_mo_luot_moi_theo_so_do_nhat_ky() {
+    use huba::account_login::mo_luot_moi_khi_hong;
+    // Thành công thật: 1,3 phút (08/12) ⟹ không mở lại.
+    assert!(!mo_luot_moi_khi_hong(78_000));
+    // Bị từ chối thật: 27 · 30 phút (16/12), 116 phút (19/12) ⟹ mở lượt mới.
+    for phut in [27, 30, 116] {
+        assert!(mo_luot_moi_khi_hong(phut * 60_000), "{phut} phút");
+    }
+}
+
+/// `finish` phải GỌI mở lượt mới trong nhánh Hỏng — đọc mã nguồn vì nhánh ấy cần cửa sổ
+/// Terminal thật (cùng cách `account_identity.rs` khoá nhánh Xong).
+#[test]
+fn nhanh_hong_cua_finish_goi_start_khi_qua_han() -> Result<(), String> {
+    let src = include_str!("../src/account_login.rs");
+    let fin = &src[src.find("pub fn finish(").ok_or("mất finish")?..];
+    let hong = &fin[fin.find("Ket::Hong(t) =>").ok_or("mất nhánh Hong")?..];
+    let hong = &hong[..hong.find("Ket::Xong(t) =>").ok_or("mất nhánh Xong")?];
+    assert!(hong.contains("mo_luot_moi_khi_hong(tuoi)"), "{hong}");
+    assert!(hong.contains("start(cfg, db, name)"), "{hong}");
+    Ok(())
+}
+
+#[test]
 fn thanh_cong_van_la_xong_ca_hai_dang_cau() {
     // Đối chứng ngược: hai câu thành công THẬT trong nhật ký (13/11 và 08/12).
     let a = "Login successful.";
