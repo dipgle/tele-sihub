@@ -238,28 +238,63 @@ pub fn new_after(truoc: &str, sau: &str) -> String {
 pub enum Ket {
     /// CLI trả lời mà VẪN CHẠY — nó còn chờ mã khác (đo: `Invalid code …`).
     ChuaNhan(String),
-    /// CLI đã thoát kèm lời hỏng (`Login failed …`).
+    /// CLI đã thoát mà KHÔNG nói thành công (`Login failed …` · `Couldn't log in: …` ·
+    /// câu lạ · im lặng) — fail-closed.
     Hong(String),
-    /// CLI đã thoát, lời không mang dấu hỏng — báo NGUYÊN VĂN, không tự xưng "thành công".
+    /// CLI đã thoát và nói `… successful`, không lẫn dấu hỏng — báo NGUYÊN VĂN.
     Xong(String),
     /// CLI vẫn chạy và chưa in gì.
     ChuaNoi,
 }
 
 /// Chấm kết cục bằng TIẾN TRÌNH + chữ mới, không bằng dòng cuối màn. Hàm THUẦN.
+///
+/// 🔴 Ca 16/12 (CLI 2.1.332): câu hỏng đổi thành `Couldn't log in: …` — danh sách chữ
+/// hỏng cũ (fail/invalid/error) không bắt được, ba lượt hỏng bị ghi `Xong`. Nay chấm
+/// NGƯỢC: thoát mà không có dấu THÀNH CÔNG ⟹ Hỏng. Bài: `tests/dang_nhap_cau_hong_cli_moi.rs`.
 pub fn ket_cuc(moi: &str, cli_con_song: bool) -> Ket {
     let l = moi.to_lowercase();
-    let hong = l.contains("fail") || l.contains("invalid") || l.contains("error");
-    match (cli_con_song, moi.is_empty(), hong) {
+    let hong = [
+        "fail",
+        "invalid",
+        "error",
+        "couldn't",
+        "could not",
+        "not accepted",
+        "econn",
+    ]
+    .iter()
+    .any(|d| l.contains(d));
+    let thanh_cong = l.contains("success") && !hong;
+    match (cli_con_song, moi.is_empty(), thanh_cong) {
         (true, true, _) => Ket::ChuaNoi,
         (true, false, _) => Ket::ChuaNhan(moi.to_string()),
-        (false, _, true) => Ket::Hong(moi.to_string()),
-        (false, _, false) => Ket::Xong(if moi.is_empty() {
-            "(CLI thoát, không in gì)".to_string()
+        (false, _, true) => Ket::Xong(moi.to_string()),
+        (false, _, false) => Ket::Hong(if moi.is_empty() {
+            "(CLI thoát, không in gì — không thấy câu đăng nhập thành công)".to_string()
         } else {
             moi.to_string()
         }),
     }
+}
+
+/// Dòng gợi ý thêm vào câu HỎNG — chỉ nói điều đọc được từ chính chữ CLI + tuổi cửa sổ,
+/// rỗng khi không có gì chắc. Ca 16/12: hai mã bị từ chối đều dán sau 27–30 phút; lượt
+/// thứ ba hỏng vì mạng (`ECONNREFUSED` tới địa chỉ IPv6). Hàm THUẦN.
+pub fn goi_y_hong(cli: &str, tuoi_ms: i64) -> String {
+    let l = cli.to_lowercase();
+    let mut s = String::new();
+    if l.contains("econn") || l.contains("enotfound") || l.contains("etimedout") {
+        s.push_str("\n🌐 lỗi MẠNG của máy khi đổi mã (không phải mã sai) — kiểm mạng rồi thử lại.");
+    }
+    if tuoi_ms >= LOGIN_STALE_MS {
+        s.push_str(&format!(
+            "\n⏱ cửa sổ đăng nhập mở {} phút trước khi dán mã — lượt cũ dễ hết hạn: mở lượt MỚI \
+             rồi dán mã ngay sau khi đăng nhập.",
+            tuoi_ms / 60_000
+        ));
+    }
+    s
 }
 
 /// pid của `auth login` đang chạy trên `tty` — `None` = CLI đã thoát (hoặc hỏi `ps` hỏng).
@@ -599,7 +634,7 @@ pub fn finish(cfg: &Config, db: &Db, name: &str, code: &str) -> String {
     if let Some(why) = code_shape_why(name, code) {
         return why;
     }
-    let Some((w, _, tty)) = pending(db, name) else {
+    let Some((w, mo_luc, tty)) = pending(db, name) else {
         return format!(
             "⚠ không có cửa sổ đăng nhập nào đang chờ mã cho {name}. Mở lại: /accounts {name} -l"
         );
@@ -663,8 +698,9 @@ pub fn finish(cfg: &Config, db: &Db, name: &str, code: &str) -> String {
         Ket::Hong(t) => {
             let dong = dong_cua_so(name, w);
             forget(db, name);
+            let goi_y = goi_y_hong(&t, chrono::Utc::now().timestamp_millis() - mo_luc);
             format!(
-                "⚠ {name} — CLI nói: «{}»\n{dong}\nThử lại: /accounts {name} -l",
+                "⚠ {name} — CLI nói: «{}»\n{dong}{goi_y}\nThử lại: /accounts {name} -l",
                 crate::exec::truncate(&t, 300)
             )
         }
