@@ -3087,19 +3087,16 @@ pub fn du_an_tu_duong_dan(text: &str, workspace_root: &str) -> Option<String> {
     let prefix = format!("{root}/");
     let goc = std::path::Path::new(root);
     let mut dem: BTreeMap<String, u32> = BTreeMap::new();
-    let mut tu = 0usize;
-    while let Some(pos) = text[tu..].find(&prefix) {
-        let start = tu + pos + prefix.len();
-        let rest = &text[start..];
-        let comp: String = rest
-            .chars()
+    let lay_doan = |s: &str| -> String {
+        s.chars()
             .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-            .collect();
-        // Tên phải kết thúc ngay sau một mục con: `/`, khoảng trắng, nháy, dấu
-        // câu, hết chuỗi. `root/CLAUDE.md` có tên `CLAUDE` rồi tới `.` ⇒ loại.
-        let sau = rest[comp.len()..].chars().next();
-        let la_mot_muc = matches!(
-            sau,
+            .collect()
+    };
+    // Tên phải kết thúc ngay sau một mục con: `/`, khoảng trắng, nháy, dấu
+    // câu, hết chuỗi. `root/CLAUDE.md` có tên `CLAUDE` rồi tới `.` ⇒ loại.
+    let la_mot_muc = |sau: &str| -> bool {
+        matches!(
+            sau.chars().next(),
             Some('/')
                 | Some(' ')
                 | Some('"')
@@ -3111,11 +3108,48 @@ pub fn du_an_tu_duong_dan(text: &str, workspace_root: &str) -> Option<String> {
                 | Some('\n')
                 | Some('\t')
                 | None
-        );
-        if !comp.is_empty() && la_mot_muc {
-            let d = goc.join(&comp);
-            if d.is_dir() && crate::config::looks_like_project(&d) {
-                *dem.entry(comp).or_default() += 1;
+        )
+    };
+    let mut tu = 0usize;
+    while let Some(pos) = text[tu..].find(&prefix) {
+        let start = tu + pos + prefix.len();
+        let rest = &text[start..];
+        let comp = lay_doan(rest);
+        let sau = &rest[comp.len()..];
+        if !comp.is_empty() && la_mot_muc(sau) {
+            let d1 = goc.join(&comp);
+            let mut ten: Option<String> = None;
+            if d1.is_dir() && crate::config::looks_like_project(&d1) {
+                ten = Some(comp.clone());
+            } else if d1.is_dir() && sau.starts_with('/') {
+                // 🔴 Ngăn kéo (`AI/`) — ca 20/12 `ses_d6efe175` (`tfl5/mobile`): bản
+                // cũ chỉ xét bậc đầu nên MỌI đường dẫn `…/AI/tfl5/…` bị vứt, còn
+                // vài chục đường dẫn `…/huba/…` lọt vào từ output grep lỗi thì được
+                // đếm ⟹ gán nhầm `[huba]`. Đi thêm bậc trong ngăn kéo (tới 2 bậc):
+                // `AI/tfl5` → `AI/tfl5`, `AI/tcc/amm` → `AI/tcc/amm` (cùng dạng
+                // `declared_parts` trả về, `strip_drawer` sẽ bỏ chữ `AI/` khi hiện).
+                let rest2 = &sau[1..];
+                let c2 = lay_doan(rest2);
+                let sau2 = &rest2[c2.len()..];
+                if !c2.is_empty() && la_mot_muc(sau2) {
+                    let d2 = d1.join(&c2);
+                    if d2.is_dir() && crate::config::looks_like_project(&d2) {
+                        ten = Some(format!("{comp}/{c2}"));
+                    } else if d2.is_dir() && sau2.starts_with('/') {
+                        let rest3 = &sau2[1..];
+                        let c3 = lay_doan(rest3);
+                        let sau3 = &rest3[c3.len()..];
+                        if !c3.is_empty() && la_mot_muc(sau3) {
+                            let d3 = d2.join(&c3);
+                            if d3.is_dir() && crate::config::looks_like_project(&d3) {
+                                ten = Some(format!("{comp}/{c2}/{c3}"));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(ten) = ten {
+                *dem.entry(ten).or_default() += 1;
             }
         }
         tu = start;
@@ -3242,6 +3276,35 @@ pub fn prompt_project(first: &str, workspace_root: &str) -> Option<String> {
     None
 }
 
+/// Dự án (+ làn) mà **dòng đầu tin nhắn đầu** của chủ máy khai — dạng ngắn
+/// `tfl5/mobile` / `huba` / `[dwork] việc…` (cách Hà mở một phiên module bằng
+/// `/new` không kèm `-s`).
+///
+/// 🔴 Ca thật 20/12 `ses_d6efe175`: chủ máy mở `tfl5/mobile`; phiên mở ở gốc
+/// workspace nên `scope` rỗng, đến lượt tóm tắt cuối mới tự khai `[tfl5/mobile]`
+/// MỘT lần (luật «một lần là NHẮC» từ chối). Nhãn rơi xuống `du_an_tu_duong_dan`
+/// và một lệnh grep in nhầm danh sách tệp `~/projects/huba/…` đủ để ghim
+/// `[huba/mobile]`. Dòng đầu của tin nhắn đầu là chữ do CHỦ MÁY gõ — cùng hạng
+/// bằng chứng độc lập với `cd <dự án> &&` của [`prompt_project`], không phải
+/// tiền tố assistant tự viết.
+pub fn prompt_declared(first: &str, workspace_root: &str) -> Option<(String, String)> {
+    let line = first.lines().next()?.trim();
+    // Chỉ nhận đúng MỘT dấu tên dự án/làn (`tfl5`, `tfl5/mobile`, `dwork/dci`) —
+    // câu văn tự do không phải một lời giao dự án.
+    if line.is_empty() || line.chars().count() > 40 || line.contains(char::is_whitespace) {
+        return None;
+    }
+    if !line.split('/').all(|seg| {
+        !seg.is_empty()
+            && seg
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    }) {
+        return None;
+    }
+    declared_parts(&format!("[{line}]"), workspace_root)
+}
+
 /// Tên phiên Claude: đọc ĐẦU nhật ký (Hà 23/11 «chỉ lấy tên ở vài lượt đầu»); đầu im ⟹ hỏi tiếp ĐUÔI.
 pub fn folder_for_head_or_tail(
     session_id: &str,
@@ -3351,14 +3414,30 @@ pub fn folder_for_session_ev(
         return Some(da_chot);
     }
     let bang_chung = first_prompt.and_then(|p| prompt_project(p, workspace_root));
+    let khai_dau = first_prompt.and_then(|p| prompt_declared(p, workspace_root));
     let khai = declared_in_tail_counted(tail, workspace_root);
     let co_khai = khai.as_ref().map(|(d, _, _)| d.clone());
     if let Some((declared, lane, dong_y)) = khai {
+        // Làn của lời khai; lời khai trống làn thì lấy làn chủ máy ghi ở tin
+        // nhắn đầu (`tfl5/mobile`).
+        let lan_lai = if lane.trim().is_empty() {
+            khai_dau
+                .as_ref()
+                .map(|(_, l)| l.clone())
+                .unwrap_or_default()
+        } else {
+            lane.clone()
+        };
+        let bang_chung_khop = bang_chung.as_deref() == Some(declared.as_str())
+            || khai_dau
+                .as_ref()
+                .is_some_and(|(d, _)| d.as_str() == declared.as_str());
         // 🔴 MỘT LẦN LÀ NHẮC, HAI LẦN MỚI LÀ KHAI — cổng chống LẬT nhãn thêm
         // 2026-09-16, và từ 20/11 cũng là cổng chống GIEO: một tiền tố assistant
         // tự viết không phải bằng chứng độc lập về việc chủ máy đã giao dự án gì
         // (ca 16/11). Lời khai đơn chỉ gieo được khi khớp scope, hoặc khi tin
-        // nhắn ĐẦU của người dùng `cd` vào đúng dự án ấy ([`prompt_project`]).
+        // nhắn ĐẦU của người dùng chỉ đúng dự án ấy ([`prompt_project`] /
+        // [`prompt_declared`]).
         let cu = recall_declared(session_id);
         let initial = cu
             .clone()
@@ -3388,14 +3467,14 @@ pub fn folder_for_session_ev(
         }
         match da_chot {
             Some((accepted, module)) => {
-                if accepted != declared && bang_chung.as_deref() == Some(declared.as_str()) {
+                if accepted != declared && bang_chung_khop {
                     logging::info(
                         "folder_label_seed_confirmed_by_prompt",
                         json!({ "session": session_id, "du_an": declared,
-                                "why": "tin nhắn đầu của người dùng `cd` vào đúng dự án — bằng chứng \
+                                "why": "tin nhắn đầu của người dùng chỉ đúng dự án — bằng chứng \
                                         độc lập thứ hai cho lời khai đơn lẻ" }),
                     );
-                    remember_folder_ranked(session_id, &declared, &lane, true);
+                    remember_folder_ranked(session_id, &declared, &lan_lai, true);
                     return Some(declared);
                 }
                 if accepted != declared {
@@ -3407,19 +3486,24 @@ pub fn folder_for_session_ev(
                                         MỌI lượt nói, nên một lần là NHẮC tên dự án khác, không phải tự khai" }),
                     );
                 }
+                let module = if module.trim().is_empty() {
+                    lan_lai
+                } else {
+                    module
+                };
                 remember_folder_ranked(session_id, &accepted, &module, true);
                 return Some(accepted);
             }
             // Không nói im lặng: một lời khai bị từ chối là một quyết định.
             None => {
-                if bang_chung.as_deref() == Some(declared.as_str()) {
+                if bang_chung_khop {
                     logging::info(
                         "folder_label_seed_confirmed_by_prompt",
                         json!({ "session": session_id, "du_an": declared, "scope": scope,
                                 "dong_y": dong_y,
-                                "why": "lời khai đơn lẻ + tin nhắn đầu của người dùng `cd` vào đúng dự án" }),
+                                "why": "lời khai đơn lẻ + tin nhắn đầu của người dùng chỉ đúng dự án" }),
                     );
-                    remember_folder_ranked(session_id, &declared, &lane, true);
+                    remember_folder_ranked(session_id, &declared, &lan_lai, true);
                     return Some(declared);
                 }
                 logging::info(
@@ -3434,6 +3518,24 @@ pub fn folder_for_session_ev(
     }
     if let Some(declared) = recall_declared(session_id) {
         return Some(declared);
+    }
+    // Chưa có lời khai nào, nhưng chính chủ máy đã nêu dự án ở dòng đầu
+    // (`tfl5/mobile`, `huba`, `[dự án] việc`). Đây là chữ của người giao việc,
+    // không phải tiền tố assistant tự viết.
+    if let Some((du_an, lan_dau)) = khai_dau {
+        if let Some(vua_thay) = co_khai {
+            if vua_thay != du_an {
+                // Lời khai đơn lẻ nói một dự án KHÁC bằng chứng ⟹ mâu thuẫn: không đoán.
+                logging::info(
+                    "folder_label_seed_ambiguous",
+                    json!({ "session": session_id, "vua_thay": vua_thay, "bang_chung": du_an,
+                            "why": "tin nhắn đầu nêu dự án khác lời khai đơn lẻ — hai bằng chứng không đồng ý thì để trung tính, không chọn hộ" }),
+                );
+                return None;
+            }
+        }
+        remember_folder_ranked(session_id, &du_an, &lan_dau, true);
+        return Some(du_an);
     }
     // Chưa có lời khai nào, nhưng chính người dùng đã `cd` vào một dự án.
     if let Some(du_an) = bang_chung {
@@ -12530,6 +12632,61 @@ mod phieu_zkey_20261123 {
         assert_eq!(prompt_project("cd /tmp/khong-co && x", &root), None);
         assert_eq!(prompt_project("đọc CLAUDE.md", &root), None);
         assert_eq!(prompt_project(&format!("cd {root}/zkey"), &root), None);
+    }
+
+    /// Dòng đầu tin nhắn đầu của chủ máy: `tfl5/mobile` (mở phiên module bằng `/new`).
+    #[test]
+    fn prompt_declared_doc_duong_dan_ngan_cua_chu_may() {
+        let d = goc_co_du_an();
+        let root = d.path().to_string_lossy().to_string();
+        std::fs::create_dir_all(d.path().join("AI/tfl5")).expect("mkdir AI/tfl5");
+        std::fs::write(d.path().join("AI/tfl5/CLAUDE.md"), "# tfl5").expect("write");
+        assert_eq!(
+            prompt_declared(
+                "tfl5/mobile\n\nTRƯỚC KHI LÀM: đọc /Users/x/projects/CLAUDE.md — luật riêng của dự án.",
+                &root
+            ),
+            Some(("AI/tfl5".to_string(), "mobile".to_string()))
+        );
+        std::fs::create_dir_all(d.path().join("huba")).expect("mkdir huba");
+        std::fs::write(d.path().join("huba/CLAUDE.md"), "# huba").expect("write");
+        assert_eq!(
+            prompt_declared("huba\n\nTRƯỚC KHI LÀM: …", &root),
+            Some(("huba".to_string(), String::new()))
+        );
+        assert_eq!(
+            prompt_declared("[zkey] việc kế của làn", &root),
+            None,
+            "câu văn tự do không phải lời giao dự án"
+        );
+        assert_eq!(prompt_declared("đọc CLAUDE.md", &root), None);
+        assert_eq!(prompt_declared("cd /tmp && x", &root), None);
+    }
+
+    /// Ca thật 20/12 `ses_d6efe175`: tin nhắn đầu `tfl5/mobile`, thân phiên im tiếng
+    /// (lời khai `[tfl5/mobile]` chỉ tới một lần ở lượt tóm tắt) — dòng đầu phải đủ
+    /// gieo cả dự án lẫn làn, không để nhãn rơi xuống phép đếm đường dẫn.
+    #[test]
+    fn tin_nhan_dau_tfl5_mobile_gieo_du_an_va_lan() {
+        let d = goc_co_du_an();
+        let root = d.path().to_string_lossy().to_string();
+        std::fs::create_dir_all(d.path().join("AI/tfl5")).expect("mkdir AI/tfl5");
+        std::fs::write(d.path().join("AI/tfl5/CLAUDE.md"), "# tfl5").expect("write");
+        let tail = dong_noi("Đã làm việc xong.");
+        let id = "ses_test_prompt_declared_tfl5_mobile";
+        let fp =
+            "tfl5/mobile\n\nTRƯỚC KHI LÀM: đọc /Users/x/projects/CLAUDE.md — luật riêng của dự án.";
+        assert_eq!(
+            folder_for_session_ev(id, &tail, &root, "", Some(fp)).as_deref(),
+            Some("AI/tfl5")
+        );
+        assert_eq!(lane_for_session(id, &tail, &root, || None), "mobile");
+        // Đối chứng ngược: không có bằng chứng nào ⟹ trung tính, không đoán.
+        let id2 = "ses_test_prompt_declared_khong_bang_chung";
+        assert_eq!(
+            folder_for_session_ev(id2, &tail, &root, "", Some("đọc CLAUDE.md")),
+            None
+        );
     }
 
     /// LƯỢT NÓI, không phải bản ghi: 20 bản ghi chỉ-gọi-công-cụ không được tiêu

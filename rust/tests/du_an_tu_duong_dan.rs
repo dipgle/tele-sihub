@@ -93,6 +93,30 @@ fn tep_o_goc_va_thu_muc_khong_phai_du_an_deu_bi_loai() {
     assert_eq!(du_an_tu_duong_dan(&t, &root), None);
 }
 
+/// Ngăn kéo `AI/` không phải dự án nhưng dự án nằm TRONG nó (`AI/tfl5`) thì
+/// có: ca 20/12 `ses_d6efe175` (`tfl5/mobile`) bị gán `[huba]` vì mọi đường dẫn
+/// `…/AI/tfl5/…` bị bỏ qua còn output grep `…/huba/…` thì được đếm.
+#[test]
+fn du_an_trong_ngan_keo_ai_van_dem_duoc() {
+    let g = dung_goc("ngan-keo");
+    let tfl5 = g.join("AI/tfl5");
+    fs::create_dir_all(&tfl5).unwrap();
+    fs::write(tfl5.join("CLAUDE.md"), "# tfl5\n").unwrap();
+    let root = g.to_string_lossy().to_string();
+    let mut t = String::new();
+    for i in 0..10 {
+        t.push_str(&format!("cd {root}/AI/tfl5 && node x.js {i}\n"));
+    }
+    for i in 0..2 {
+        t.push_str(&format!("{root}/huba/rust/src/f{i}.rs\n"));
+    }
+    assert_eq!(
+        du_an_tu_duong_dan(&t, &root),
+        Some("AI/tfl5".to_string()),
+        "10/12 = 83% vào AI/tfl5; 2 lần nhắc huba không được đổi tên"
+    );
+}
+
 /// Dây nối: hàm đúng mà `opencode_live_session` không gọi thì danh sách vẫn
 /// `[projects]`. Khoá bằng mã nguồn, đúng nếp `cycle_wiring.rs`.
 #[test]

@@ -444,6 +444,66 @@ fn root_session_needs_two_prefixes_warm_and_cold() {
     assert_eq!(cold.folder, "huba");
 }
 
+/// 🔴 Ca thật 20/12 (`ses_d6efe175`): chủ máy gõ `tfl5/mobile` ở `/new` (phiên
+/// mở ở gốc nên scope rỗng), giữa phiên một lệnh grep lỡ in danh sách tệp
+/// `huba/…`, và lời khai `[tfl5/mobile]` chỉ có ở lượt tóm tắt cuối (một lần).
+/// Nhãn phải là `[tfl5/mobile]` — không phải `[huba/mobile]` — ở cả nạp nóng
+/// lẫn nạp lạnh.
+#[test]
+fn prompt_tfl5_mobile_khong_bi_output_grep_danh_ten_huba() {
+    let f = Fixture::new_at("prompt_tfl5_mobile", "");
+    let root = f.cfg.workspace_root.clone();
+    std::fs::create_dir_all(root.join("AI/tfl5")).unwrap();
+    std::fs::write(root.join("AI/tfl5/CLAUDE.md"), "# tfl5").unwrap();
+    // Dữ liệu `user` thật của opencode mang `text` (fill_first_prompts_v2 đọc
+    // trường này), không phải `content` của assistant.
+    f.db.execute(
+        "INSERT INTO session_message VALUES ('m1',?1,'user',1,1,1,?2)",
+        params![
+            f.id,
+            json!({"text": "tfl5/mobile\n\nTRƯỚC KHI LÀM: đọc CLAUDE.md — luật riêng của dự án."})
+                .to_string()
+        ],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE session_v2 SET time_updated=1 WHERE id=?1",
+        params![f.id],
+    )
+    .unwrap();
+    let mut noise = String::new();
+    for i in 0..10 {
+        noise.push_str(&format!("{}/huba/rust/src/f{i}.rs\n", root.display()));
+    }
+    f.db.execute(
+        "INSERT INTO session_message VALUES (?1,?2,'assistant',3,3,3,?3)",
+        params![
+            "m3",
+            f.id,
+            json!({"content":[{"type":"tool","state":{
+                "input":{"cmd":"grep -rn X ."},
+                "output":noise
+            }}]})
+            .to_string()
+        ],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE session_v2 SET time_updated=3 WHERE id=?1",
+        params![f.id],
+    )
+    .unwrap();
+    let warm = f.live(f.source());
+    folder_memo().lock().unwrap().remove(&f.id);
+    let cold = f.live(f.source());
+    for row in [&warm, &cold] {
+        assert_eq!(row.folder, "AI/tfl5");
+        assert_eq!(row.lane, "mobile");
+    }
+    let row = f.label(warm);
+    assert_eq!(row.label, "[tfl5/mobile]·UI handoff");
+}
+
 /// Scope is the CLI's own `cwd`: a session opened IN `huba` keeps `huba` when
 /// its tool results are full of `zkey` paths, and one `[zkey]` mention cannot
 /// flip it — warm and cold.
