@@ -598,6 +598,30 @@ fn pin_rebuild(
     Some(moi)
 }
 
+/// Lý do ghi vào `pin_rebuilt` khi chủ máy chạm chọn phiên.
+const VI_SAO_CHAM_PHIEN: &str = "chủ máy chọn phiên — gim lại cho chắc đỉnh buồng có tin";
+
+/// Tin gim cho CÚ CHẠM CHỌN PHIÊN: luôn dựng tin MỚI (im lặng, xoá tin cũ),
+/// không chỉ sửa tin trong sổ.
+///
+/// 🔴 Quang 2026-12-22: *"sao lại mất tin ghim rồi"* · *"Chọn lại một phiên mà
+/// không ghim lại à"*. Đo trên bản cài: 08:21:41Z `getChat` vẫn trả
+/// `pinned_message = 99082` (`pin_check_ok`), rồi 08:21:58 · 08:23:02 · 08:24:01Z
+/// ba lượt chọn phiên đều đi `pin_apply` = `editMessageText` vào 99082 — thành
+/// công, không một dòng `pin_*` nào — trong khi trên điện thoại đỉnh buồng
+/// trống. Mất phía chủ máy KHÔNG có tín hiệu nào từ Bot API (đo 16/10), nên sửa
+/// tin trong sổ là sửa vào khoảng không. Cú chạm là lúc chủ máy NHÌN đỉnh buồng
+/// ⟹ đó là lúc phải bảo đảm nó có tin.
+///
+/// Không trái lời Hà 26/08 (*"đã có sẵn pin message rồi"* — đừng để lại tin chào
+/// mỗi cú chạm): `pin_rebuild` xoá tin gim cũ, buồng vẫn đúng MỘT tin gim.
+/// Dựng hỏng (mạng, mất quyền gim) ⟹ rơi về `pin_apply` như cũ, để cú chạm vẫn
+/// có hồi âm.
+fn pin_on_tap(db: &Db, tg: &crate::telegram::Inbox, sid: &str, line: &str) -> Option<i64> {
+    pin_rebuild(db, tg, sid, line, true, VI_SAO_CHAM_PHIEN)
+        .or_else(|| pin_apply(db, tg, sid, line, true))
+}
+
 /// [`pin_rebuild`] cho VÒNG NỀN: im lặng, và qua nhịp [`pin_bg_rebuild_allowed`].
 fn pin_rebuild_bg(
     db: &Db,
@@ -20407,8 +20431,10 @@ fn execute_commands(db: &Db, cfg: &Config, adapter: &str, commands: &[ChannelCom
                                         // `false` ⟹ rơi về đường gửi cũ ở cuối.
                                         // Không có vế ấy thì một lượt gim hỏng =
                                         // cú chạm của chủ máy không có hồi âm nào.
+                                        // 🔴 22/12: chạm = DỰNG LẠI, không chỉ sửa —
+                                        // xem `pin_on_tap`.
                                         if cfg.pin_following
-                                            && pin_apply(db, tg, want, &head, true).is_some()
+                                            && pin_on_tap(db, tg, want, &head).is_some()
                                         {
                                             // Cú chụp tốn vài giây (`command_done
                                             // Shot` đo được 2,7s · 4,5s). Khoảng

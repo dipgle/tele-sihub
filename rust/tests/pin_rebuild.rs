@@ -281,6 +281,15 @@ fn noi_dung(src: &str) -> Result<(), String> {
     {
         return Err("vòng nền dựng lại mà không qua nhịp, hoặc không im lặng".into());
     }
+    // 🔴 Quang 22/12 «Chọn lại một phiên mà không ghim lại à»: cú chạm chọn phiên
+    // chỉ SỬA tin trong sổ ⟹ mất phía điện thoại thì không bao giờ có lại.
+    if !src.contains("&& pin_on_tap(db, tg, want, &head).is_some()") {
+        return Err("chạm chọn phiên không đi pin_on_tap".into());
+    }
+    let tap = than(src, "fn pin_on_tap(").ok_or("mất hàm pin_on_tap")?;
+    if !tap.contains("pin_rebuild(db, tg, sid, line, true, VI_SAO_CHAM_PHIEN)") {
+        return Err("pin_on_tap không dựng lại tin gim".into());
+    }
     Ok(())
 }
 
@@ -323,6 +332,16 @@ fn removing_any_wire_turns_the_check_red() {
             r#"if item.text.trim() == "/start" {"#,
             r#"if item.text.trim() == "/batdau" {"#,
             "mất mỏ neo",
+        ),
+        (
+            "&& pin_on_tap(db, tg, want, &head).is_some()",
+            "&& pin_apply(db, tg, want, &head, true).is_some()",
+            "chạm chọn phiên không đi pin_on_tap",
+        ),
+        (
+            "pin_rebuild(db, tg, sid, line, true, VI_SAO_CHAM_PHIEN)",
+            "None::<i64>",
+            "pin_on_tap không dựng lại",
         ),
     ];
     for (goc, thay, mong) in ca {
