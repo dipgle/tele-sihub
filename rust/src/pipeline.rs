@@ -8696,17 +8696,36 @@ pub fn thu_muc_tam_phien_duoi(
     }
     // Dùng lại thư mục `claude-<uid>` đang có (chưa có thì đặt tên `claude` —
     // máy quét nhận cả hai). KHÔNG đoán uid: `unsafe` chỉ được sống ở cgkeys.rs.
-    let mut base = None;
+    // 🔴 22/12: chỉ THƯ MỤC mới là gốc — `/private/tmp/claude-doc-7138.rs` là
+    // một TỆP; lấy entry đầu tiên theo thứ tự `read_dir` từng trúng nó ⟹
+    // `create_dir_all` hỏng ⟹ phiên mất hòm thư riêng. Xếp hạng tất định:
+    // `claude-<số uid>` → `claude` → `claude-*` khác; cùng hạng thì theo tên.
+    let mut ung_vien: Vec<(u8, String, std::path::PathBuf)> = Vec::new();
     if let Ok(ds) = std::fs::read_dir(goc) {
         for e in ds.flatten() {
             let n = e.file_name().to_string_lossy().to_string();
-            if n == "claude" || n.starts_with("claude-") {
-                base = Some(e.path());
-                break;
+            let hang = if n == "claude" {
+                1
+            } else if let Some(duoi) = n.strip_prefix("claude-") {
+                if !duoi.is_empty() && duoi.bytes().all(|b| b.is_ascii_digit()) {
+                    0
+                } else {
+                    2
+                }
+            } else {
+                continue;
+            };
+            if e.path().is_dir() {
+                ung_vien.push((hang, n, e.path()));
             }
         }
     }
-    let base = base.unwrap_or_else(|| goc.join("claude"));
+    ung_vien.sort();
+    let base = ung_vien
+        .into_iter()
+        .next()
+        .map(|(_, _, p)| p)
+        .unwrap_or_else(|| goc.join("claude"));
     let slug = crate::sessions::transcript_slug(&root_cwd.to_string_lossy());
     let dir = base.join(slug).join(id);
     match std::fs::create_dir_all(&dir) {
@@ -22337,5 +22356,35 @@ mod thu_muc_tam_phien_tests {
         assert!(d.is_dir(), "phải tạo thư mục thật: {}", d.display());
         // Danh tính rỗng ⟹ KHÔNG dựng (không có chủ thì đừng tạo hòm thư).
         assert!(thu_muc_tam_phien_duoi(goc.path(), std::path::Path::new("/w"), "  ").is_none());
+    }
+
+    /// 🔴 22/12: `/private/tmp` có TỆP `claude-doc-7138.rs` cạnh thư mục
+    /// `claude-501`; vòng cũ lấy entry `claude-*` ĐẦU TIÊN theo thứ tự
+    /// `read_dir` ⟹ trúng tệp ⟹ `create_dir_all` hỏng ⟹ `phien_tmp_dir_failed`,
+    /// phiên mất hòm thư riêng. Chỉ THƯ MỤC mới là gốc; `claude-<uid>` thắng.
+    #[test]
+    fn thu_muc_tam_phien_bo_qua_tep_mang_ten_claude() {
+        let r = std::path::Path::new("/Users/x/projects");
+        // Chỉ có TỆP mang tên claude-* ⟹ vẫn dựng được dưới `claude`.
+        let goc = tempfile::tempdir().unwrap();
+        std::fs::write(goc.path().join("claude-doc-7138.rs"), "x").unwrap();
+        let d = thu_muc_tam_phien_duoi(goc.path(), r, "ses_abc")
+            .expect("tệp mang tên claude-* không được làm hỏng hòm thư");
+        assert!(d.starts_with(goc.path().join("claude")), "{}", d.display());
+        assert!(d.is_dir(), "{}", d.display());
+
+        // Tệp + thư mục khác tên + `claude-<uid>` ⟹ luôn chọn `claude-<uid>`.
+        let goc = tempfile::tempdir().unwrap();
+        for f in ["claude-a.rs", "claude-doc-7138.rs", "claude-z.txt"] {
+            std::fs::write(goc.path().join(f), "x").unwrap();
+        }
+        std::fs::create_dir_all(goc.path().join("claude-abc")).unwrap();
+        std::fs::create_dir_all(goc.path().join("claude-501")).unwrap();
+        let d = thu_muc_tam_phien_duoi(goc.path(), r, "ses_abc").expect("phải dựng được");
+        assert!(
+            d.starts_with(goc.path().join("claude-501")),
+            "phải chọn claude-<uid>: {}",
+            d.display()
+        );
     }
 }
