@@ -7979,6 +7979,14 @@ pub fn snapshot(cfg: &Config) -> SessionsSnapshot {
         // ghi `time_idle`), 5 hàng kia không cửa sổ. Luật cùng trải nghiệm: hàng
         // opencode chỉ lên khi tty liên kết CÓ một TUI `opencode` đang chạy.
         // `ps` hỏng ⟹ KHÔNG ẩn gì (luật 11b), chỉ nói ra.
+        // `ps` hỏng ⟹ KHÔNG biết hàng nào sống. Luật 11b: *không đo được* là một
+        // trạng thái riêng, không phải "tất cả đều sống" — bản cũ giữ mọi hàng
+        // đọc từ SQLite (đo 22/12 10:03, `load 506`: 138 hàng thay vì 9), chúng
+        // vào sổ theo dõi; lượt sau `ps` đọc được ⟹ 129 hàng "biến mất" ⟹ 56 tin
+        // «đã tắt hẳn» hàng loạt (luật 11b: phép đo hỏng không phải sự thật về
+        // thế giới). Đưa tài khoản vào `blind` (sổ giữ nguyên mốc cũ) và không
+        // dựng hàng opencode nào lượt này — thà thiếu một lượt nhìn còn hơn
+        // bịa 129 cái chết.
         let tui_song: Option<HashSet<String>> = procs.ok.then(|| {
             procs
                 .by_pid
@@ -7991,8 +7999,14 @@ pub fn snapshot(cfg: &Config) -> SessionsSnapshot {
             logging::warn(
                 "opencode_liveness_blind",
                 json!({ "account": account.name,
-                        "effect": "không đọc được `ps` — giữ mọi hàng opencode, có thể lẫn phiên đã tắt" }),
+                        "effect": "không đọc được `ps` — không khẳng định hàng opencode nào sống; tài khoản vào blind, sổ theo dõi giữ nguyên" }),
             );
+            out.notes.push(format!(
+                "{} (opencode): không đọc được `ps` — lượt này chưa đo được tiến trình nào sống",
+                account.name
+            ));
+            out.blind.push(account.name.clone());
+            continue;
         }
         let mut an: Vec<String> = Vec::new();
         let mut nhuong_phien_khac: Vec<String> = Vec::new();

@@ -20205,6 +20205,15 @@ fn execute_commands(db: &Db, cfg: &Config, adapter: &str, commands: &[ChannelCom
                         )
                     };
                     ack.push_str(&khuat_noi);
+                    // Tài khoản không đo được (vd `ps` hỏng ⟹ mọi hàng opencode bị
+                    // bỏ khỏi ảnh chụp) phải NÓI RA — không thì danh sách ngắn đi
+                    // mà người đọc tưởng đó là toàn bộ số phiên đang sống.
+                    if !live.blind.is_empty() {
+                        ack.push_str(&format!(
+                            "\n⚠ Không đo được phiên của {} — danh sách trên có thể thiếu.",
+                            live.blind.join(", ")
+                        ));
+                    }
                     // Việc đang chạy nền cũng là thứ "máy này đang làm gì", nên
                     // nó thuộc về đúng cái danh sách người ta mở nhiều nhất —
                     // chứ không phải một route `/jobs` thứ hai phải nhớ tên.
