@@ -1123,10 +1123,19 @@ pub fn still_in_box(screen: &str, typed: &str) -> bool {
     // rời, và cả kết quả lệnh nằm lại trong ô — im lặng, đúng cái hình dạng bản
     // vá "hai đầu" ở trên vừa mới sửa cho một ca khác cùng ngày.
     //
-    // Chỉ áp cho khối NHIỀU DÒNG: đó đúng là thứ TUI rút gọn, và giới hạn ấy
+    // Chỉ áp cho khối NHIỀU DÒNG — đó đúng là thứ TUI rút gọn, và giới hạn ấy
     // giữ cho một câu một dòng không bao giờ ăn nhầm cái nhãn của lượt trước.
     // `[Pastedtext…` là nhãn của `claude`; `[Pasted~5lines]` (đã bóp khoảng trắng) là nhãn của opencode.
-    if typed.contains('\n') && (seen.contains("[Pastedtext") || seen.contains("[Pasted~")) {
+    //
+    // 🔴 2026-12-22: `huba gui` (chu_gui BỎ xuống dòng ⇒ một dòng 2024 ký tự)
+    // vào `projects-09` — TUI vẫn rút gọn thành `[Pasted text #1][Pasted text #2]`
+    // và câu ấy nằm lại trong ô. Cửa cũ đòi `typed` có `\n` nên không nhận.
+    // Một dòng đủ DÀI cũng là khối bị rút gọn; giữ câu ngắn ngoài cửa để nhãn
+    // của lượt dán CŨ không làm `still_in_box` trả true cho câu mới.
+    const DAI_DE_BI_GOP: usize = 80;
+    if (typed.contains('\n') || n >= DAI_DE_BI_GOP)
+        && (seen.contains("[Pastedtext") || seen.contains("[Pasted~"))
+    {
         return true;
     }
     if seen.contains(&tail) || seen.contains(&head) {
@@ -3960,10 +3969,39 @@ pub fn type_and_send(window: i64, text: &str) -> Result<Delivered> {
 
 /// Kiểm sau cú dán, rồi Enter bù CHỈ khi còn thấy đúng khối. Tách để đối
 /// chứng UI thật có thể cố tình hụt Enter đầu, dùng cùng đường cứu production.
+///
+/// 🔴 2026-12-22 13:01 (`huba gui` của phiên ceo gửi `projects-09` 2024 ký tự):
+/// lệnh trả `EXIT=0 — chữ đã rời ô nhập`, nhưng chữ nằm trong ô; 13:06 lệnh
+/// gui kế tiếp dán thêm rồi mới gửi cả hai. Gốc: TUI/máy tải có thể chưa vẽ
+/// chữ sau 400 ms đầu; bản cũ đọc màn MỘT phát, thấy ô trống ⟹ `Gone` ngay,
+/// không bấm Enter (cùng hình dạng race pipeline `/type` đã vá). Nay CHỜ tới~
+/// 3 s để màn kịp cho thấy chữ trong ô; thấy thì Enter rời, còn trong ô thì
+/// bấm lại tối đa 3 lượt — gặp hộp chọn thì DỪNG.
 pub fn finish_send(window: i64, text: &str) -> Result<Delivered> {
-    for wait_ms in [400u64, 1000] {
-        std::thread::sleep(std::time::Duration::from_millis(wait_ms));
-        let screen = match screen_text(window) {
+    finish_send_voi(
+        window,
+        text,
+        || screen_text(window),
+        |man| enter_after_text(window, man),
+        |ms| std::thread::sleep(std::time::Duration::from_millis(ms)),
+    )
+}
+
+/// Phần THUẦN ĐIỀU KHIỂN của [`finish_send`] — đọc màn / bấm Enter / ngủ tiêm
+/// từ ngoài để đối chứng được chuỗi ảnh chụp (ảnh đầu ô TRỐNG rồi mới hiện chữ).
+fn finish_send_voi(
+    window: i64,
+    text: &str,
+    mut doc: impl FnMut() -> Result<String>,
+    mut enter: impl FnMut(&str) -> Result<()>,
+    mut ngu: impl FnMut(u64),
+) -> Result<Delivered> {
+    let mut da_cho = 0u64;
+    loop {
+        let nap = if da_cho == 0 { 400 } else { 350 };
+        ngu(nap);
+        da_cho += nap;
+        let screen = match doc() {
             Ok(s) => s,
             Err(e) => {
                 // Không đọc được màn thì không bấm, và nói ra: một Enter bắn mù
@@ -3976,10 +4014,37 @@ pub fn finish_send(window: i64, text: &str) -> Result<Delivered> {
                 return Ok(Delivered::Unverified(format!("không đọc được màn: {e}")));
             }
         };
-        match delivery_on_screen(&screen, text) {
-            Delivered::Gone => return Ok(Delivered::Gone),
-            other @ Delivered::Unverified(_) => return Ok(other),
-            Delivered::StillInBox => {}
+        if still_in_box(&screen, text) {
+            if !parse_choices(&screen).is_empty() {
+                logging::warn(
+                    "keys_send_held_dialog",
+                    json!({ "window": window,
+                            "effect": "chữ còn trong ô nhập nhưng màn đang có hộp chọn — Enter ở đó là CHỐT, nên không bấm" }),
+                );
+                return Ok(Delivered::StillInBox);
+            }
+            enter(&screen)?;
+            break;
+        }
+        // 3 s: cùng cửa chờ `pipeline` `/type` (6×500 ms) cho TUI/máy tải vẽ
+        // xong. Hết mà vẫn không thấy chữ trong ô lẫn dấu bận/hàng chờ ⟹
+        // do_script đã đưa nó đi (đường bình thường của shell/opencode).
+        if da_cho >= 3000 {
+            return Ok(Delivered::Gone);
+        }
+    }
+    // Đã bấm một cú Enter rời. Chữ còn trong ô (TUI hụt, hoặc bị gộp ngược
+    // vào cú dán) ⟹ bấm lại, tối đa 3 cú, nhìn lại giữa các cú. Gặp hộp chọn
+    // là dừng ngay: ở đó Enter là CHỐT một lựa chọn.
+    let mut so_lan = 1u32;
+    loop {
+        ngu(600);
+        let screen = match doc() {
+            Ok(s) => s,
+            Err(e) => return Ok(Delivered::Unverified(format!("không đọc được màn: {e}"))),
+        };
+        if !still_in_box(&screen, text) {
+            return Ok(Delivered::Gone);
         }
         if !parse_choices(&screen).is_empty() {
             logging::warn(
@@ -3989,27 +4054,17 @@ pub fn finish_send(window: i64, text: &str) -> Result<Delivered> {
             );
             return Ok(Delivered::StillInBox);
         }
-        enter_after_text(window, &screen)?;
-    }
-    // Bấm hết cả hai cú Enter mà lượt đọc cuối vẫn thấy chữ nằm đó ⟹ ĐỌC LẠI
-    // một lần nữa rồi mới phán. Cú Enter thứ hai cần thời gian của nó, và một
-    // câu "chưa gửi được" nói ra vì không thèm nhìn lại thì cũng sai y như câu
-    // "đã gửi" nói ra vì không thèm nhìn.
-    std::thread::sleep(std::time::Duration::from_millis(600));
-    match screen_text(window) {
-        Ok(s) => {
-            let verdict = delivery_on_screen(&s, text);
-            if verdict != Delivered::StillInBox {
-                return Ok(verdict);
-            }
-            logging::warn(
-                "keys_send_left_in_box",
-                json!({ "window": window,
-                        "effect": "gõ xong, bấm đủ hai cú Enter, chữ VẪN nằm trong ô nhập — chỗ gọi phải nói đúng như vậy" }),
-            );
-            Ok(Delivered::StillInBox)
+        if so_lan < 3 {
+            enter(&screen)?;
+            so_lan += 1;
+            continue;
         }
-        Err(e) => Ok(Delivered::Unverified(format!("không đọc được màn: {e}"))),
+        logging::warn(
+            "keys_send_left_in_box",
+            json!({ "window": window, "lan": so_lan,
+                    "effect": "gõ xong, bấm đủ nhiều cú Enter, chữ VẪN nằm trong ô nhập — chỗ gọi phải nói đúng như vậy" }),
+        );
+        return Ok(Delivered::StillInBox);
     }
 }
 
@@ -7703,9 +7758,86 @@ mod hop_chon_khong_so_tests {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::{
-        activity, arrow_verdict, as_string, ghost_verdict, gop_khung_lap, landed,
-        window_any_script, window_script, Arrow, Landed, Look,
+        activity, arrow_verdict, as_string, finish_send_voi, ghost_verdict, gop_khung_lap, landed,
+        still_in_box, window_any_script, window_script, Arrow, Delivered, Landed, Look,
     };
+
+    /// Hộp nhập kiểu TUI `claude` (viền `╭ ╰`, dòng `❯`).
+    fn hop(chu: &str) -> String {
+        format!("╭──────────────────────╮\n│ ❯ {chu} │\n╰──────────────────────╯")
+    }
+
+    /// Ca 22/12 13:01 (`huba gui` 2024 ký tự): ảnh chụp ĐẦU sau `do script` còn
+    /// thấy ô trống (TUI/máy tải chưa vẽ) — phải CHỜ đọc lại tới khi thấy chữ
+    /// rồi bấm Enter rời; bản cũ đọc một phát 400 ms thấy trống là phán `Gone`,
+    /// không bấm Enter, chữ nằm trong ô.
+    #[test]
+    fn anh_chup_dau_o_trong_roi_moi_hien_chu_van_bam_enter() {
+        let dai = "nội dung gửi dài ".repeat(12);
+        let anh = vec![hop(""), hop(&dai), hop("")];
+        let mut it = anh.into_iter();
+        let mut enters = 0u32;
+        let mut ngu = Vec::new();
+        let kq = finish_send_voi(
+            0,
+            &dai,
+            || Ok(it.next().unwrap_or_else(|| hop(""))),
+            |_| {
+                enters += 1;
+                Ok(())
+            },
+            |ms| ngu.push(ms),
+        )
+        .expect("gửi được");
+        assert_eq!(kq, Delivered::Gone);
+        assert_eq!(enters, 1, "phải bấm Enter sau khi TUI vẽ xong");
+        assert_eq!(&ngu[..2], &[400, 350], "đọc lại sau khi chờ vẽ: {ngu:?}");
+        assert_eq!(ngu.last(), Some(&600), "chờ xác nhận sau Enter: {ngu:?}");
+    }
+
+    /// Đường bình thường: chữ đã đi thật (ô luôn trống, không bận/hộp chọn)
+    /// ⟹ KHÔNG bấm Enter, nhưng cũng không phán `Gone` chỉ vì ảnh chụp 400 ms
+    /// đầu: giữ chờ tới hết ~3 s.
+    #[test]
+    fn o_trong_that_thi_khong_bam_enter_va_khong_phan_som() {
+        let text = "một câu ngắn đã gửi";
+        let mut enters = 0u32;
+        let mut tong_ngu = 0u64;
+        let kq = finish_send_voi(
+            0,
+            text,
+            || Ok(hop("")),
+            |_| {
+                enters += 1;
+                Ok(())
+            },
+            |ms| tong_ngu += ms,
+        )
+        .expect("đọc được màn");
+        assert_eq!(kq, Delivered::Gone);
+        assert_eq!(enters, 0, "ô trống thì không bấm Enter");
+        assert!(
+            tong_ngu >= 3000,
+            "phán Gone sớm hơn cửa chờ 3 s — lỗi chữ lớn vẽ chậm: {tong_ngu}ms"
+        );
+    }
+
+    /// Một dòng DÀI bị TUI rút gọn thành nhãn `[Pasted text #N]` (không xuống
+    /// dòng, vd `huba gui` bóp khoảng trắng): vẫn phải là "còn trong ô". Câu
+    /// ngắn thì KHÔNG nhận nhãn của lượt dán trước (đối chứng ngược).
+    #[test]
+    fn nhan_pasted_text_cho_khoi_dai_mot_dong() {
+        let dai = "nội dung gửi dài ".repeat(12);
+        let man = hop("[Pasted text #1][Pasted text #2]");
+        assert!(
+            still_in_box(&man, &dai),
+            "một dòng dài bị rút gọn không được đọc thành đã đi"
+        );
+        assert!(
+            !still_in_box(&man, "một câu bình thường"),
+            "nhãn của lượt dán trước không được bắt câu ngắn mới"
+        );
+    }
 
     /// Chạy chính script sinh ra với dữ liệu trả về giả lập. Không gửi Apple
     /// event tới Terminal, không đụng cửa sổ sống. Cửa sổ 3 mô phỏng inspector;
